@@ -3,6 +3,7 @@
 const std = @import("std");
 const threading_mod = @import("threading.zig");
 
+pub const match_cases = @import("match_cases.zig");
 pub const package = @import("compile_package.zig");
 pub const build = @import("compile_build.zig");
 pub const targets_config = @import("targets_config.zig");

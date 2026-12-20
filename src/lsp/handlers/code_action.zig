@@ -1,13 +1,7 @@
 //! Handler for LSP `textDocument/codeAction` requests.
 //!
-//! Two actions are offered, both written from the checked types rather than
-//! from the text on screen: an annotation carrying a binding's inferred type,
-//! and an `expect` that calls a top-level function.
-//!
-//! Neither is offered unless it can be written in full. A document that does
-//! not build has no types to read, and a function whose parameters have no
-//! obvious literal value gets no generated test - handing the author source
-//! that does not compile is worse than offering nothing.
+//! Refactors use checked types; match quick fixes use the same build's
+//! exhaustiveness diagnostics.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -126,6 +120,7 @@ pub fn handler(comptime ServerType: type) type {
                 start.character,
                 end.line,
                 end.character,
+                contextAdmits(obj, "quickfix"),
             ) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => {

@@ -259,7 +259,17 @@ pub const Report = struct {
     /// The 1-based position in `file` the report is about, for a report that
     /// shows the source there itself instead of through a source region.
     file_position: ?FilePosition = null,
+    /// Complete source patterns for an editor fix, independent of the
+    /// wording and layout of the diagnostic.
+    missing_match: ?MissingMatch = null,
     allocator: Allocator,
+
+    pub const MissingMatch = struct {
+        region: base.Region,
+        first_pattern: u32,
+        /// Null when the diagnostic lists only a sample.
+        patterns: ?[][]const u8,
+    };
 
     pub const FilePosition = struct { line: u32, column: u32 };
 
@@ -300,6 +310,9 @@ pub const Report = struct {
     }
 
     pub fn deinit(self: *Report) void {
+        if (self.missing_match) |match| {
+            if (match.patterns) |patterns| self.allocator.free(patterns);
+        }
         self.headline.deinit();
         self.document.deinit();
     }

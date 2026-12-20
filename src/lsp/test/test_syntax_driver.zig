@@ -235,6 +235,7 @@ pub const TestSyntaxDriver = struct {
         _: u32,
         _: u32,
         _: u32,
+        _: bool,
     ) QueryError!?syntax.SyntaxChecker.CodeActionsResult {
         self.code_action_calls += 1;
         return null;

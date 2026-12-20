@@ -6893,9 +6893,12 @@ pub const ReportBuilder = struct {
         try report.document.addLineBreak();
 
         const missing_patterns = self.problems.getMissingPatterns(range);
-        for (missing_patterns) |pattern_idx| {
+        for (missing_patterns, 0..) |pattern_idx, i| {
             const pattern = self.problems.getExtraString(pattern_idx);
             const owned_pattern = try report.addOwnedString(pattern);
+            if (report.missing_match) |match| {
+                if (match.patterns) |patterns| patterns[i] = owned_pattern;
+            }
             try report.document.addText("    ");
             try report.document.addCodeBlock(owned_pattern);
             try report.document.addLineBreak();
@@ -6948,6 +6951,19 @@ pub const ReportBuilder = struct {
         try report.document.addAnnotated(condition_type, .type_variable);
         try report.document.addLineBreaks(2);
 
+        // A sample of a large missing set is not a complete edit. Nor is
+        // there a source match to edit for the desugaring of `?`.
+        const store = &self.can_ir.store;
+        const match = store.getSourceExpr(data.match_expr).e_match;
+        if (!match.is_try_suffix and data.missing_patterns.count > 0) {
+            const branch = store.getMatchBranch(store.matchBranchSlice(match.branches)[0]);
+            const first = store.getMatchBranchPattern(store.sliceMatchBranchPatterns(branch.patterns)[0]);
+            report.missing_match = .{
+                .region = store.getExprRegion(data.match_expr),
+                .first_pattern = store.getPatternRegion(first.pattern).start.offset,
+                .patterns = if (data.unlisted_missing == .none) try report.allocator.alloc([]const u8, @intCast(data.missing_patterns.count)) else null,
+            };
+        }
         try self.appendMissingPatterns(&report, data.missing_patterns, data.unlisted_missing);
 
         try report.document.addLineBreak();

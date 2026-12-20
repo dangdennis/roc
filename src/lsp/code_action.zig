@@ -1,4 +1,4 @@
-//! Values used to fill in a generated `expect` test.
+//! Source generation for match fixes and `expect` tests.
 //!
 //! A generated test calls the function it was asked for, so it needs a value
 //! for every parameter and one to compare the result against. Those values are
@@ -15,6 +15,53 @@ const types = @import("types");
 const ModuleEnv = can.ModuleEnv;
 const CIR = can.CIR;
 const Allocator = std.mem.Allocator;
+const pos = @import("position.zig");
+const Cases = @import("compile").match_cases.Cases;
+
+pub const Insertion = struct { offset: u32, text: []u8 };
+
+/// Insert before the closing brace, leaving branch bodies and trailing
+/// comments untouched. Preserve comma separation on a single line.
+pub fn renderMissingCases(
+    allocator: Allocator,
+    env: *ModuleEnv,
+    match: Cases,
+    eol: []const u8,
+) Allocator.Error!Insertion {
+    const source = env.common.source;
+    const start = match.region.start.offset;
+    const lines = env.getLineStartsAll();
+    const close = match.closing_brace;
+    const close_line = lines[pos.lineContaining(lines, close)];
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    if (close_line <= start and match.first_pattern != null) {
+        const body = std.mem.trimEnd(u8, source[start..close], " \t");
+        for (match.patterns, 0..) |pattern, i| {
+            if (i > 0 or !std.mem.endsWith(u8, body, ",")) try out.append(allocator, ',');
+            try out.append(allocator, ' ');
+            try out.appendSlice(allocator, pattern);
+            try out.appendSlice(allocator, " => ...");
+        }
+        return .{ .offset = start + @as(u32, @intCast(body.len)), .text = try out.toOwnedSlice(allocator) };
+    }
+    const own_line = std.mem.trim(u8, source[close_line..close], " \t").len == 0;
+    const prefix = if (match.first_pattern) |first| source[lines[pos.lineContaining(lines, first)]..first] else "";
+    const match_line = lines[pos.lineContaining(lines, start)];
+    const before = source[match_line..start];
+    const base_indent = before[0 .. before.len - std.mem.trimStart(u8, before, " \t").len];
+    const inline_first = match.first_pattern == null or std.mem.trim(u8, prefix, " \t").len != 0;
+    if (!own_line) try out.appendSlice(allocator, eol);
+    for (match.patterns) |pattern| {
+        try out.appendSlice(allocator, if (inline_first) base_indent else prefix);
+        if (inline_first) try out.appendSlice(allocator, if (std.mem.endsWith(u8, base_indent, "\t")) "\t" else "    ");
+        try out.appendSlice(allocator, pattern);
+        try out.appendSlice(allocator, " => ...");
+        try out.appendSlice(allocator, eol);
+    }
+    if (!own_line) try out.appendSlice(allocator, base_indent);
+    return .{ .offset = if (own_line) close_line else close, .text = try out.toOwnedSlice(allocator) };
+}
 
 /// How many alias layers to follow before giving up on a type.
 const max_alias_depth: usize = 16;

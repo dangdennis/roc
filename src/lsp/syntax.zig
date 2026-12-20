@@ -517,6 +517,7 @@ pub const SyntaxChecker = struct {
         var session = try BuildSession.init(self.allocator, self.std_io, env, uri, override_text, self.workspace_root);
         errdefer session.deinit();
 
+        try env_handle.match_cases.retain(self.allocator, session.absolute_path, session.drained_reports);
         const has_reports = self.documentHasReports(session.absolute_path, session.drained_reports);
 
         if (identity) |document| {
@@ -669,6 +670,7 @@ pub const SyntaxChecker = struct {
         // retained for queries, must not observe.
         env.setCancelRequest(null);
 
+        try env_handle.match_cases.retain(self.allocator, session.absolute_path, session.drained_reports);
         self.installBuildEnv(env_handle);
         env_handle_installed = true;
         if (hashed_path) |ap| {
@@ -911,7 +913,6 @@ pub const SyntaxChecker = struct {
         return .{ .module_env = module_env, .handle = build.handle };
     }
 
-    /// Look up a ModuleEnv by its file path from a specific BuildEnv.
     /// Whether the document's module was built from a parse with no syntax
     /// errors. A module whose parse recovered past an error has a partial
     /// CIR, which handlers that rewrite the document must not answer from.
@@ -2672,15 +2673,10 @@ pub const SyntaxChecker = struct {
         }
     };
 
-    /// The `CodeActionKind` both offered actions belong to.
+    /// The `CodeActionKind` for annotations and generated tests.
     const refactor_rewrite_kind = "refactor.rewrite";
 
-    /// Offer the edits that apply to a requested range.
-    ///
-    /// Two are offered today, both written from the checked types: an
-    /// annotation for a binding that infers its type, and an `expect` that
-    /// calls a top-level function. Both need types, so a document that does
-    /// not build offers nothing.
+    /// Offer edits from the checked types and diagnostics of this document.
     pub fn getCodeActions(
         self: *SyntaxChecker,
         uri: []const u8,
@@ -2689,6 +2685,7 @@ pub const SyntaxChecker = struct {
         start_character: u32,
         end_line: u32,
         end_character: u32,
+        include_quick_fixes: bool,
     ) QueryError!?CodeActionsResult {
         self.mutex.lockUncancelable(self.std_io);
         defer self.mutex.unlock(self.std_io);
@@ -2698,12 +2695,8 @@ pub const SyntaxChecker = struct {
 
         self.logDebug(.build, "codeAction: document {s} reused={}", .{ build.absolute_path, build.reused });
 
-        if (!build.build_succeeded) {
-            self.logDebug(.build, "codeAction: build unavailable for {s}", .{build.absolute_path});
-            return null;
-        }
-
         const module_env = build.getModuleEnv() orelse return null;
+        if (!build.build_succeeded) return null;
 
         // A selection reaching the last line ends one line past the document,
         // and some clients spell "the whole line" with a character far past
@@ -2723,6 +2716,33 @@ pub const SyntaxChecker = struct {
         }
 
         const eol = documentLineEnding(module_env, override_text);
+        var arena = base.SingleThreadArena.init(self.allocator);
+        defer arena.deinit();
+        const results = if (include_quick_fixes) try build.handle.match_cases.query(arena.allocator(), module_env, .{
+            .selection = .from_raw_offsets(start_offset, end_offset),
+            .max_cases = 64,
+        }) else &.{};
+        for (results) |result| {
+            const match = switch (result) {
+                .available => |cases| cases,
+                .incomplete, .exceeds_budget => continue,
+            };
+            const edit = try code_action.renderMissingCases(self.allocator, module_env, match, eol);
+            errdefer self.allocator.free(edit.text);
+            const range = cir_queries.regionToRange(module_env, .from_raw_offsets(edit.offset, edit.offset)) orelse {
+                self.allocator.free(edit.text);
+                continue;
+            };
+            const line = pos.lineContaining(module_env.getLineStartsAll(), match.region.start.offset);
+            const title = try std.fmt.allocPrint(self.allocator, "Add missing match cases (line {d})", .{line + 1});
+            errdefer self.allocator.free(title);
+            try actions.append(self.allocator, .{
+                .title = title,
+                .kind = "quickfix",
+                .range = range,
+                .new_text = edit.text,
+            });
+        }
         try self.appendAnnotationActions(module_env, start_offset, end_offset, eol, &actions);
         try self.appendExpectTestActions(module_env, start_offset, end_offset, eol, &actions);
 

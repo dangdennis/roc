@@ -26,6 +26,7 @@ pub const BuildEnvHandle = struct {
     document_path: ?[]const u8 = null,
     document_hash: ?[32]u8 = null,
     document_has_reports: bool = true,
+    match_cases: compile.match_cases.Index = .{},
     /// Scope maps of this env's modules, built on first request. A module's
     /// CIR does not change once its build env holds it, so each map stays
     /// valid until the env is freed.
@@ -134,6 +135,7 @@ pub const BuildEnvHandle = struct {
                 self.allocator.free(path);
             }
             self.owners.deinit(self.allocator);
+            self.match_cases.deinit(self.allocator);
             for (self.scope_maps.items) |*entry| entry.scope_map.deinit();
             self.scope_maps.deinit(self.allocator);
             for (self.symbol_indexes.items) |*index| index.deinit();
