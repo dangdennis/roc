@@ -40278,8 +40278,13 @@ fn resumeMatchCheck(self: *Self, task: *ExprTask, state: *MatchCheck, env: *Env,
         .cond => {
             state.cond_always_crashes = try self.exprAlwaysCrashes(match.cond, .only_explicit_crashes);
 
-            // Assert we have at least 1 branch
-            std.debug.assert(match.branches.span.len > 0);
+            // Parser recovery keeps an empty match's checked scrutinee for
+            // tooling. The match itself has no executable decision tree.
+            if (branch_idxs.len == 0) {
+                try self.markErroneous(ModuleEnv.varFrom(expr_idx));
+                try self.markErroneousValueExpr(expr_idx);
+                return .done;
+            }
 
             state.match_hoist_owner = self.currentHoistFrameIndexForExpr(expr_idx);
 
