@@ -1810,3 +1810,25 @@ test "exhaustive - a wildcard covering an inferred tail keeps it open" {
 
     try test_env.assertNoErrors();
 }
+
+test "empty match recovery retains a checked condition and rejects the expression" {
+    const ModuleEnv = @import("can").ModuleEnv;
+    var t = try TestEnv.init("Test",
+        \\result = match (True, False) {
+        \\    # still writing the branches
+        \\}
+    );
+    defer t.deinit();
+    const diagnostics = t.parse_ast.parse_diagnostics.items;
+    try std.testing.expectEqual(1, diagnostics.len);
+    try std.testing.expect(diagnostics[0].tag == .match_has_no_branches);
+    const idx = try t.defExpr("result");
+    const env = t.module_env;
+    const expr = env.store.getSourceExpr(idx);
+    try std.testing.expect(expr == .e_match);
+    try std.testing.expectEqual(0, expr.e_match.branches.span.len);
+    const condition = env.types.resolveVar(ModuleEnv.varFrom(expr.e_match.cond)).desc.content;
+    try std.testing.expect(condition == .structure and condition.structure == .tuple);
+    try std.testing.expectEqual(2, condition.structure.tuple.elems.count);
+    try std.testing.expect(env.types.resolveVar(ModuleEnv.varFrom(idx)).desc.content == .err);
+}

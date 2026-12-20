@@ -5287,9 +5287,10 @@ fn runExprStatementKernel(
             if (self.peek() == .CloseCurly) {
                 const branches = try self.store.spanFrom(AST.MatchBranch, expr_match_branch_state.scratch_top);
                 if (branches.span.len == 0) {
-                    const expr = try self.pushMalformed(AST.Expr.Idx, .match_has_no_branches, expr_match_branch_state.start);
-                    expr_finish_state = .{ .start = expr_match_branch_state.start, .min_bp = expr_match_branch_state.min_bp, .expr = expr };
-                    continue :expr_kernel .suffix;
+                    // Keep the scrutinee and the closing brace for editor
+                    // fixes, even though the match itself is invalid.
+                    const start = expr_match_branch_state.start;
+                    try self.pushDiagnostic(.match_has_no_branches, .{ .start = start, .end = start + 1 });
                 }
                 self.advance();
                 const expr = try self.store.addExpr(.{ .match = .{
