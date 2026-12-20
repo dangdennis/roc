@@ -259,7 +259,7 @@ pub const NominalOpenCache = struct {
     }
 
     /// One namespace for the complete mutation-free analysis.
-    fn reader(self: *NominalOpenCache, source: *types.Store) *TypeStore {
+    fn reader(self: *NominalOpenCache, source: *const types.Store) *TypeStore {
         if (self.views == null) self.views = if (self.shared) |shared|
             TypeView.initShared(self.allocator, source, shared)
         else
@@ -1032,6 +1032,99 @@ pub const PatternResolveError = error{
 };
 
 // Helper types and functions for pattern resolution
+
+/// Expand closed constructor families for source generation. An empty matrix
+/// needs just a wildcard for coverage, so this is deliberately separate from
+/// the diagnostic witness walk. All strings and scratch data use the arena.
+pub fn enumerateCases(
+    arena: Allocator,
+    env: *const Can.ModuleEnv,
+    condition: CIR.Expr.Idx,
+    max_cases: usize,
+    max_depth: usize,
+) EnumerationError![]const []const u8 {
+    var cache = NominalOpenCache.init(arena);
+    defer cache.deinit();
+    const idents: BuiltinIdents = .{
+        .idents = env.getIdentStoreConst(),
+        .open_cache = &cache,
+        .builtin_module = env.idents.builtin_module,
+        .list = env.idents.list,
+        .builtin_list = env.idents.builtin_list,
+    };
+    const reader = cache.reader(&env.types);
+    const enumerator = CaseEnumerator{ .arena = arena, .store = reader, .builtins = idents };
+    return enumerator.expand(Can.ModuleEnv.varFrom(condition), max_cases, max_depth);
+}
+
+const EnumerationError = Allocator.Error || error{ Unsupported, InvalidCondition, ExceedsBudget };
+
+const CaseEnumerator = struct {
+    arena: Allocator,
+    store: *TypeStore,
+    builtins: BuiltinIdents,
+
+    fn expand(self: CaseEnumerator, input: Var, limit: usize, depth: usize) EnumerationError![]const []const u8 {
+        if (depth == 0 or limit == 0) return error.ExceedsBudget;
+        const resolved = try resolveType(self.store, input);
+        const content = resolved.desc.content;
+        if (content == .err) return error.InvalidCondition;
+        if (content == .alias) return self.expand(self.store.getAliasBackingVar(content.alias), limit, depth - 1);
+        if (content != .structure) return error.Unsupported;
+        switch (content.structure) {
+            .nominal_type => |nominal| {
+                if (nominal.isOpaque()) return error.Unsupported;
+                const backing = try openNominalBacking(self.store, self.builtins, resolved.var_, nominal) orelse return error.InvalidCondition;
+                return self.expand(backing, limit, depth - 1);
+            },
+            .tag_union => |tags| {
+                const family = (try buildUnionFromTagUnion(self.arena, self.store, tags)).success;
+                var patterns: std.ArrayList([]const u8) = .empty;
+                for (family.alternatives) |alt| {
+                    const name = alt.name.tag;
+                    if (name.eql(Ident.Idx.NONE)) return error.Unsupported;
+                    if (!try areAllCtorArgTypesInhabited(self.store, self.builtins, alt.tagArgs())) continue;
+                    if (patterns.items.len == limit) return error.ExceedsBudget;
+                    var pattern: std.ArrayList(u8) = .empty;
+                    try pattern.appendSlice(self.arena, self.builtins.idents.getText(name));
+                    if (alt.arity > 0) {
+                        try pattern.appendSlice(self.arena, "(_");
+                        for (1..alt.arity) |_| try pattern.appendSlice(self.arena, ", _");
+                        try pattern.append(self.arena, ')');
+                    }
+                    try patterns.append(self.arena, pattern.items);
+                }
+                if (patterns.items.len == 0) return error.Unsupported;
+                return patterns.items;
+            },
+            .tuple => |tuple| {
+                const elems = self.store.sliceVars(tuple.elems);
+                const columns = try self.arena.alloc([]const []const u8, elems.len);
+                var count: usize = 1;
+                for (elems, columns) |elem, *column| {
+                    column.* = try self.expand(elem, limit / count, depth - 1);
+                    count *= column.len;
+                }
+                // Only materialize complete rows. The rightmost column varies fastest.
+                const rows = try self.arena.alloc([]const u8, count);
+                for (rows, 0..) |*row, i| {
+                    var stride = count;
+                    var text: std.ArrayList(u8) = .empty;
+                    try text.append(self.arena, '(');
+                    for (columns, 0..) |column, j| {
+                        if (j > 0) try text.appendSlice(self.arena, ", ");
+                        stride /= column.len;
+                        try text.appendSlice(self.arena, column[(i / stride) % column.len]);
+                    }
+                    try text.append(self.arena, ')');
+                    row.* = text.items;
+                }
+                return rows;
+            },
+            else => return error.Unsupported,
+        }
+    }
+};
 
 const UnionResult = union(enum) {
     success: Union,

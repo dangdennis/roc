@@ -517,7 +517,7 @@ pub const SyntaxChecker = struct {
         var session = try BuildSession.init(self.allocator, self.std_io, env, uri, override_text, self.workspace_root);
         errdefer session.deinit();
 
-        try env_handle.match_cases.retain(self.allocator, session.absolute_path, session.drained_reports);
+        try env_handle.match_cases.retain(self.allocator, env, session.absolute_path, session.drained_reports);
         const has_reports = self.documentHasReports(session.absolute_path, session.drained_reports);
 
         if (identity) |document| {
@@ -670,7 +670,7 @@ pub const SyntaxChecker = struct {
         // retained for queries, must not observe.
         env.setCancelRequest(null);
 
-        try env_handle.match_cases.retain(self.allocator, session.absolute_path, session.drained_reports);
+        try env_handle.match_cases.retain(self.allocator, env, session.absolute_path, session.drained_reports);
         self.installBuildEnv(env_handle);
         env_handle_installed = true;
         if (hashed_path) |ap| {
@@ -915,7 +915,7 @@ pub const SyntaxChecker = struct {
 
     /// Whether the document's module was built from a parse with no syntax
     /// errors. A module whose parse recovered past an error has a partial
-    /// CIR, which handlers that rewrite the document must not answer from.
+    /// CIR. Only targeted match fixes can use the recovered match sites.
     fn documentParsedCleanly(env: *BuildEnv, path: []const u8) bool {
         const module_state = env.findModuleByPath(path) orelse return false;
         return module_state.moduleEnv() != null and !module_state.has_syntax_errors;
@@ -2696,7 +2696,7 @@ pub const SyntaxChecker = struct {
         self.logDebug(.build, "codeAction: document {s} reused={}", .{ build.absolute_path, build.reused });
 
         const module_env = build.getModuleEnv() orelse return null;
-        if (!build.build_succeeded) return null;
+        if (!build.build_succeeded and !include_quick_fixes) return null;
 
         // A selection reaching the last line ends one line past the document,
         // and some clients spell "the whole line" with a character far past
@@ -2718,14 +2718,15 @@ pub const SyntaxChecker = struct {
         const eol = documentLineEnding(module_env, override_text);
         var arena = base.SingleThreadArena.init(self.allocator);
         defer arena.deinit();
-        const results = if (include_quick_fixes) try build.handle.match_cases.query(arena.allocator(), module_env, .{
+        const results = if (include_quick_fixes) try build.handle.match_cases.query(arena.allocator(), .{
             .selection = .from_raw_offsets(start_offset, end_offset),
             .max_cases = 64,
+            .mode = .both,
         }) else &.{};
         for (results) |result| {
             const match = switch (result) {
                 .available => |cases| cases,
-                .incomplete, .exceeds_budget => continue,
+                .incomplete, .exceeds_budget, .unsupported, .invalid_condition => continue,
             };
             const edit = try code_action.renderMissingCases(self.allocator, module_env, match, eol);
             errdefer self.allocator.free(edit.text);
@@ -2743,8 +2744,10 @@ pub const SyntaxChecker = struct {
                 .new_text = edit.text,
             });
         }
-        try self.appendAnnotationActions(module_env, start_offset, end_offset, eol, &actions);
-        try self.appendExpectTestActions(module_env, start_offset, end_offset, eol, &actions);
+        if (build.build_succeeded) {
+            try self.appendAnnotationActions(module_env, start_offset, end_offset, eol, &actions);
+            try self.appendExpectTestActions(module_env, start_offset, end_offset, eol, &actions);
+        }
 
         return CodeActionsResult{
             .actions = try actions.toOwnedSlice(self.allocator),

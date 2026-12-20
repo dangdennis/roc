@@ -1832,3 +1832,20 @@ test "empty match recovery retains a checked condition and rejects the expressio
     try std.testing.expectEqual(2, condition.structure.tuple.elems.count);
     try std.testing.expect(env.types.resolveVar(ModuleEnv.varFrom(idx)).desc.content == .err);
 }
+
+test "match case enumeration respects constructor inhabitation and the exact product budget" {
+    const exhaustive = @import("../exhaustive.zig");
+    var t = try TestEnv.init("Test",
+        \\input : (Bool, Try(Str, []), Bool)
+        \\input = (True, Ok("yes"), False)
+    );
+    defer t.deinit();
+    const input = try t.defExpr("input");
+    var arena = @import("base").SingleThreadArena.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.ExceedsBudget, exhaustive.enumerateCases(arena.allocator(), t.module_env, input, 3, 32));
+    const cases = try exhaustive.enumerateCases(arena.allocator(), t.module_env, input, 4, 32);
+    try std.testing.expectEqual(4, cases.len);
+    try std.testing.expectEqualStrings("(False, Ok(_), False)", cases[0]);
+    try std.testing.expectEqualStrings("(True, Ok(_), True)", cases[3]);
+}

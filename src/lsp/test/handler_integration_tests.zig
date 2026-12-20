@@ -335,6 +335,7 @@ pub const specs = [_]integration_spec.Spec{
     .{ .name = "inlay hints show a reassigned var once", .run = inlayHintsShowReassignedVarOnce },
     .{ .name = "inlay hints carry the edit that writes their type down", .run = inlayHintsCarryTheirAnnotationEdit },
     .{ .name = "code actions annotate a binding with its inferred type", .run = codeActionsAnnotateInferredBinding },
+    .{ .name = "code actions fill empty matches from checked constructors", .run = codeActionsEmptyMatch },
     .{ .name = "code actions add missing match cases", .run = codeActionsAddMissingMatchCases },
     .{ .name = "code actions generate an expect test for a function", .run = codeActionsGenerateExpectTest },
     .{ .name = "code actions offer an annotation and a test for one function", .run = codeActionsOfferBothForOneFunction },
@@ -5754,6 +5755,91 @@ fn codeActionRequest(
     return try std.fmt.allocPrint(allocator,
         \\{{"jsonrpc":"2.0","id":{d},"method":"textDocument/codeAction","params":{{"textDocument":{{"uri":"{s}"}},"range":{{"start":{{"line":{d},"character":{d}}},"end":{{"line":{d},"character":{d}}}}},"context":{{"diagnostics":[]}}}}}}
     , .{ id, uri, start_line, start_character, end_line, end_character });
+}
+
+/// Comments are not branches. Even during parser recovery the three
+/// comparisons have checked types, giving eight distinct combinations.
+pub fn codeActionsEmptyMatch() integration_spec.SpecError!void {
+    const allocator = test_env.allocator;
+    var tmp = test_env.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try tmp.dir.realPathFileAlloc(test_env.io, ".", allocator);
+    defer allocator.free(tmp_path);
+    const fixture = try renameFixture(allocator, tmp_path, "Raindrops.roc");
+    defer allocator.free(fixture.path);
+    defer allocator.free(fixture.uri);
+    const source =
+        \\Raindrops :: {}.{
+        \\    convert : U64 -> Str
+        \\    convert = |number| {
+        \\        match (number % 3 == 0, number % 5 == 0, number % 7 == 0) {
+        \\            # keep this comment
+        \\        }
+        \\    }
+        \\    label : Bool -> Str
+        \\    label = |flag| match flag { True => "yes" }
+        \\    show : Try(Str, []) -> Str
+        \\    show = |value| match value {}
+        \\    large : (Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Str
+        \\    large = |bits| match bits {}
+        \\}
+    ;
+    const request = try codeActionRequest(allocator, 2, fixture.uri, 3, 8, 3, 8);
+    defer allocator.free(request);
+    const partial = try codeActionRequest(allocator, 3, fixture.uri, 8, 20, 8, 20);
+    defer allocator.free(partial);
+    const generic = try codeActionRequest(allocator, 4, fixture.uri, 10, 20, 10, 20);
+    defer allocator.free(generic);
+    const oversized = try codeActionRequest(allocator, 5, fixture.uri, 12, 20, 12, 20);
+    defer allocator.free(oversized);
+    const responses = try runSessionResponses(allocator, tmp_path, fixture.uri, source, &.{ request, partial, generic, oversized });
+    defer {
+        for (responses) |body| allocator.free(body);
+        allocator.free(responses);
+    }
+    var response = try responseById(allocator, responses, 2);
+    defer response.deinit();
+    const fix = try codeActionByPrefix(try response.result(), "Add missing match cases") orelse return error.TestUnexpectedResult;
+    const edit = try codeActionEdit(fix, fixture.uri);
+    try expectInsertionAt(edit, 5, 0,
+        \\            (False, False, False) => ...
+        \\            (False, False, True) => ...
+        \\            (False, True, False) => ...
+        \\            (False, True, True) => ...
+        \\            (True, False, False) => ...
+        \\            (True, False, True) => ...
+        \\            (True, True, False) => ...
+        \\            (True, True, True) => ...
+        \\
+    );
+
+    // Reopen with the actual edit applied. Other matches are still incomplete.
+    const offset = std.mem.find(u8, source, "        }") orelse return error.TestUnexpectedResult;
+    const updated = try std.mem.concat(allocator, u8, &.{ source[0..offset], try stringField(edit, "newText"), source[offset..] });
+    defer allocator.free(updated);
+    const reopened = try runSessionResponses(allocator, tmp_path, fixture.uri, updated, &.{request});
+    defer {
+        for (reopened) |body| allocator.free(body);
+        allocator.free(reopened);
+    }
+    var again = try responseById(allocator, reopened, 2);
+    defer again.deinit();
+    try std.testing.expect((try codeActionByPrefix(try again.result(), "Add missing match cases")) == null);
+
+    var other = try responseById(allocator, responses, 3);
+    defer other.deinit();
+    const partial_fix = try codeActionByPrefix(try other.result(), "Add missing match cases") orelse return error.TestUnexpectedResult;
+    try expectInsertionAt(try codeActionEdit(partial_fix, fixture.uri), 8, 45, ", False => ...");
+
+    // Opening Try substitutes the empty error type. Err can never occur.
+    var show = try responseById(allocator, responses, 4);
+    defer show.deinit();
+    const ok = try codeActionByPrefix(try show.result(), "Add missing match cases") orelse return error.TestUnexpectedResult;
+    try expectInsertionAt(try codeActionEdit(ok, fixture.uri), 10, 32, "\n        Ok(_) => ...\n    ");
+
+    var large = try responseById(allocator, responses, 5);
+    defer large.deinit();
+    try std.testing.expect((try codeActionByPrefix(try large.result(), "Add missing match cases")) == null);
 }
 
 /// The fix uses the checked document, not diagnostics supplied by the client.
