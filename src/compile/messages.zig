@@ -277,6 +277,8 @@ pub const ParsedResult = struct {
 /// result, and the task's own result follows it: a `canonicalized_cached`
 /// result.
 pub const CachedParseResult = struct {
+    /// Whether tokenization or parsing reported errors before canonicalization.
+    has_syntax_errors: bool,
     /// Package this module belongs to
     package_name: []const u8,
     /// Module identifier

@@ -262,6 +262,17 @@ fn runSessionResponses(
     source: []const u8,
     request_bodies: []const []const u8,
 ) integration_spec.SpecError![][]u8 {
+    return runSessionWithCache(allocator, tmp_path, file_uri, source, request_bodies, false);
+}
+
+fn runSessionWithCache(
+    allocator: std.mem.Allocator,
+    tmp_path: []const u8,
+    file_uri: []const u8,
+    source: []const u8,
+    request_bodies: []const []const u8,
+    enable_cache: bool,
+) integration_spec.SpecError![][]u8 {
     const escaped_source = try jsonEscape(allocator, source);
     defer allocator.free(escaped_source);
 
@@ -305,6 +316,7 @@ fn runSessionResponses(
 
     var server = try server_module.Server(std.Io.Reader, std.Io.Writer).init(allocator, test_env.io, reader_stream, writer_stream, null, .{});
     test_env.configureChecker(&server.syntax_checker, tmp_path);
+    server.syntax_checker.cache_config.enabled = enable_cache;
     defer server.deinit();
     try server.run();
 
@@ -335,6 +347,7 @@ pub const specs = [_]integration_spec.Spec{
     .{ .name = "inlay hints show a reassigned var once", .run = inlayHintsShowReassignedVarOnce },
     .{ .name = "inlay hints carry the edit that writes their type down", .run = inlayHintsCarryTheirAnnotationEdit },
     .{ .name = "code actions annotate a binding with its inferred type", .run = codeActionsAnnotateInferredBinding },
+    .{ .name = "code actions fill empty matches after a cache hit", .run = cachedEmptyMatch },
     .{ .name = "code actions fill empty matches from checked constructors", .run = codeActionsEmptyMatch },
     .{ .name = "code actions add missing match cases", .run = codeActionsAddMissingMatchCases },
     .{ .name = "code actions generate an expect test for a function", .run = codeActionsGenerateExpectTest },
@@ -5755,6 +5768,37 @@ fn codeActionRequest(
     return try std.fmt.allocPrint(allocator,
         \\{{"jsonrpc":"2.0","id":{d},"method":"textDocument/codeAction","params":{{"textDocument":{{"uri":"{s}"}},"range":{{"start":{{"line":{d},"character":{d}}},"end":{{"line":{d},"character":{d}}}}},"context":{{"diagnostics":[]}}}}}}
     , .{ id, uri, start_line, start_character, end_line, end_character });
+}
+
+/// Two servers sharing a private cache must both see the recovered match.
+pub fn cachedEmptyMatch() integration_spec.SpecError!void {
+    const allocator = test_env.allocator;
+    var tmp = test_env.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try tmp.dir.realPathFileAlloc(test_env.io, ".", allocator);
+    defer allocator.free(tmp_path);
+    const fixture = try renameFixture(allocator, tmp_path, "Flag.roc");
+    defer allocator.free(fixture.path);
+    defer allocator.free(fixture.uri);
+    const source =
+        \\Flag :: {}.{
+        \\    show : Bool -> Str
+        \\    show = |flag| match flag {}
+        \\}
+    ;
+    const request = try codeActionRequest(allocator, 2, fixture.uri, 2, 18, 2, 18);
+    defer allocator.free(request);
+    for (0..2) |_| {
+        const responses = try runSessionWithCache(allocator, tmp_path, fixture.uri, source, &.{request}, true);
+        defer {
+            for (responses) |body| allocator.free(body);
+            allocator.free(responses);
+        }
+        var response = try responseById(allocator, responses, 2);
+        defer response.deinit();
+        const fix = try codeActionByPrefix(try response.result(), "Add missing match cases") orelse return error.TestUnexpectedResult;
+        try expectInsertionAt(try codeActionEdit(fix, fixture.uri), 2, 30, "\n        False => ...\n        True => ...\n    ");
+    }
 }
 
 /// Comments are not branches. Even during parser recovery the three

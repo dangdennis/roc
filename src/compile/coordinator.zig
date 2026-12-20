@@ -6689,6 +6689,7 @@ pub const Coordinator = struct {
         }
         const pkg = self.registeredPackage(result.package_name, result.module_name, "for cached parse result");
         const mod = registeredModule(pkg, result.package_name, result.module_id, result.module_name, "for cached parse result");
+        mod.has_syntax_errors = result.has_syntax_errors;
 
         for (result.reports.items) |rep| {
             try mod.reports.append(self.gpa, rep);
@@ -7881,6 +7882,7 @@ pub const Coordinator = struct {
             .module_name = task.module_name,
             .discovered_local_imports = parse_stage.local_imports,
             .discovered_external_imports = parse_stage.external_imports,
+            .has_syntax_errors = parse_stage.has_syntax_errors,
             .reports = parse_stage.reports,
         } });
 
@@ -7940,6 +7942,7 @@ pub const Coordinator = struct {
     /// The reports and discovered imports a canonicalized-module cache
     /// entry's parse-stage record holds, owned by the result allocator.
     const CachedParseStage = struct {
+        has_syntax_errors: bool,
         has_source_version_pin: bool,
         reports: std.ArrayList(Report),
         local_imports: std.ArrayList(DiscoveredLocalImport),
@@ -7964,6 +7967,9 @@ pub const Coordinator = struct {
         }
 
         var stage: CachedParseStage = .{
+            // These are the tokenizer and parser diagnostics only. Import
+            // errors appended below do not imply syntax recovery.
+            .has_syntax_errors = record.diagnostics.len != 0,
             .has_source_version_pin = record.pin_validation != null,
             .reports = try std.ArrayList(Report).initCapacity(worker_alloc, 8),
             .local_imports = .empty,
