@@ -2259,3 +2259,79 @@ test "empty match recovery retains a checked condition and rejects the expressio
     try std.testing.expectEqual(2, condition.structure.tuple.elems.count);
     try std.testing.expect(env.types.resolveVar(ModuleEnv.varFrom(idx)).desc.content == .err);
 }
+
+test "coverage budgets change only the retained examples on a checked match" {
+    const exhaustive = @import("../exhaustive.zig");
+    const ModuleEnv = @import("can").ModuleEnv;
+    var t = try TestEnv.init("Test",
+        \\label : [A, B, C, D, E, F, G, H, I, J] -> Str
+        \\label = |tag| match tag { A => "a" }
+    );
+    defer t.deinit();
+    const env = t.module_env;
+    const expr = env.store.getSourceExpr(try t.defExpr("label")).e_lambda.body;
+    const match = env.store.getSourceExpr(expr).e_match;
+    const before = try t.allocDefType(std.testing.allocator, "label");
+    defer std.testing.allocator.free(before);
+    var cache = exhaustive.NominalOpenCache.init(t.gpa);
+    defer cache.deinit();
+    for ([_]usize{ 0, 8, 9, 64, 1 }) |limit| {
+        var arena = @import("base").SingleThreadArena.init(t.gpa);
+        defer arena.deinit();
+        const result = try exhaustive.checkMatchWithOptions(&arena, &env.types, env, &env.store, .{
+            .idents = env.getIdentStoreConst(),
+            .open_cache = &cache,
+            .builtin_module = env.idents.builtin_module,
+            .list = env.idents.list,
+            .builtin_list = env.idents.builtin_list,
+        }, match.branches, ModuleEnv.varFrom(match.cond), env.store.getExprRegion(expr), null, .{ .max_missing_patterns = limit });
+        try std.testing.expect(!result.is_exhaustive);
+        try std.testing.expectEqual(@min(limit, 9), result.missing_patterns.len);
+        try std.testing.expectEqual(limit >= 9, result.unlisted_missing == .none);
+        try std.testing.expectEqual(0, result.ext_vars_to_close.len);
+        const after = try t.allocDefType(std.testing.allocator, "label");
+        defer std.testing.allocator.free(after);
+        try std.testing.expectEqualStrings(before, after);
+    }
+}
+
+test "constructor enumeration omits impossible payloads and honors exact product limits" {
+    const exhaustive = @import("../exhaustive.zig");
+    var t = try TestEnv.init("Test",
+        \\input : (Bool, Try(Str, []), Bool)
+        \\input = (True, Ok("yes"), False)
+    );
+    defer t.deinit();
+    const input = try t.defExpr("input");
+    var arena = @import("base").SingleThreadArena.init(std.testing.allocator);
+    defer arena.deinit();
+    const env = t.module_env;
+    try std.testing.expectError(error.ExceedsBudget, exhaustive.enumerateCases(arena.allocator(), env, input, 3, 32));
+    try std.testing.expectError(error.ExceedsBudget, exhaustive.enumerateCases(arena.allocator(), env, input, 4, 1));
+    const cases = try exhaustive.enumerateCases(arena.allocator(), env, input, 4, 32);
+    try std.testing.expectEqual(4, cases.len);
+    for (cases, 0..) |row, i| {
+        const cells = row.tuple;
+        try std.testing.expectEqual(3, cells.len);
+        const idents = env.getIdentStoreConst();
+        try std.testing.expectEqualStrings(if (i < 2) "False" else "True", idents.getText(cells[0].tag.name));
+        try std.testing.expectEqualStrings("Ok", idents.getText(cells[1].tag.name));
+        try std.testing.expectEqual(1, cells[1].tag.args.len);
+        try std.testing.expect(cells[1].tag.args[0] == .wildcard);
+        try std.testing.expectEqualStrings(if (i % 2 == 0) "False" else "True", idents.getText(cells[2].tag.name));
+    }
+}
+
+test "constructor enumeration cannot list all tags of a non-exhaustive nominal" {
+    const exhaustive = @import("../exhaustive.zig");
+    var t = try TestEnv.init("Test",
+        \\Origin := [ListMap, IterMap, ..]
+        \\input : Origin
+        \\input = Origin.ListMap
+    );
+    defer t.deinit();
+    try t.assertNoErrors();
+    var arena = @import("base").SingleThreadArena.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.Unsupported, exhaustive.enumerateCases(arena.allocator(), t.module_env, try t.defExpr("input"), 64, 32));
+}
