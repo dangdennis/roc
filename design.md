@@ -207,6 +207,15 @@ operand of an unfinished access, or the receiver of a field access, method
 call or tuple access whose name is partly typed. A receiver whose type is an
 error offers no fields or methods.
 
+Checking records incomplete source matches and the constructed root tags
+that restrict their coverage in the checked module. This compact index is
+serialized with the module. A tooling query selects sites by source range
+and runs bounded coverage over a read-only view of the sealed types. Its
+witness budget is independent of the diagnostic sample. Query results use
+source identifiers and original literal regions, never solver variables
+from the temporary analysis view. Rendering a report or draining a build's
+reports has no effect on the query.
+
 A message that makes the check in progress stale (an edit to, reopening of, or
 closing of the checked document, or shutdown or exit) sets the build's cancel
 request. `BuildEnv.cancel_request` is read between coordinator tasks, before

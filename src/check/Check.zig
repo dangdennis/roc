@@ -16874,6 +16874,9 @@ fn checkFileInternal(self: *Self, skip_numeric_defaults: bool) std.mem.Allocator
     const trace = tracy.trace(@src());
     defer trace.end();
 
+    self.cir.incomplete_matches.clearRetainingCapacity();
+    self.cir.match_constructed_tags.clearRetainingCapacity();
+
     // Canonicalization made every variable the store holds before checking
     // fills it up to the module's nodes, and checking makes the rest.
     self.canonical_vars = .{
@@ -40281,6 +40284,7 @@ fn resumeMatchCheck(self: *Self, task: *ExprTask, state: *MatchCheck, env: *Env,
             // Parser recovery keeps an empty match's checked scrutinee for
             // tooling. The match itself has no executable decision tree.
             if (branch_idxs.len == 0) {
+                try self.cir.recordIncompleteMatch(expr_idx, null);
                 try self.markErroneous(ModuleEnv.varFrom(expr_idx));
                 try self.markErroneousValueExpr(expr_idx);
                 return .done;
@@ -40614,6 +40618,9 @@ fn judgeMatchExhaustiveness(self: *Self, expr_idx: CIR.Expr.Idx, enclosing_lambd
         }
         return .waiting;
     }
+
+    // A postponed match can become exhaustive once its method choice resolves.
+    if (!result.is_exhaustive) try self.cir.recordIncompleteMatch(expr_idx, cond_constructed_tags);
 
     const uncovered: ?problem.Problem = if (result.is_exhaustive) null else try self.nonExhaustiveMatchProblem(expr_idx, cond_var, result);
     switch (judgment) {

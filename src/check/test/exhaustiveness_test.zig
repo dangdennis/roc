@@ -2335,3 +2335,20 @@ test "constructor enumeration cannot list all tags of a non-exhaustive nominal" 
     defer arena.deinit();
     try std.testing.expectError(error.Unsupported, exhaustive.enumerateCases(arena.allocator(), t.module_env, try t.defExpr("input"), 64, 32));
 }
+
+test "incomplete matches are indexed once after a postponed method choice settles" {
+    var t = try TestEnv.init("Test",
+        \\partial = match "12".to_utf8().first() {
+        \\    Ok(n) => n
+        \\}
+        \\complete = match "12".to_utf8().first() {
+        \\    Ok(n) => n
+        \\    Err(_) => 0
+        \\}
+    );
+    defer t.deinit();
+    try t.assertOneTypeProblemMsgContains("Non Exhaustive Match", "Err(_)");
+    const sites = t.module_env.incomplete_matches.items();
+    try std.testing.expectEqual(1, sites.len);
+    try std.testing.expectEqual(try t.defExpr("partial"), sites[0].expr);
+}

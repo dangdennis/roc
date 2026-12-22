@@ -1064,6 +1064,24 @@ pub const PlatformRequirementSolution = struct {
     pub const SafeList = collections.SafeList(@This());
 };
 
+/// A source match for which checking found missing coverage. Preserve the
+/// restriction on constructed root tags, which the solved type alone cannot
+/// express. An absent range means any root is possible.
+pub const IncompleteMatch = struct {
+    expr: CIR.Expr.Idx,
+    constructed: ?collections.SafeList(Ident.Idx).Range,
+};
+
+/// Keep one checked source site and its restriction when the condition constructs known tags.
+pub fn recordIncompleteMatch(self: *Self, expr: CIR.Expr.Idx, tags: ?[]const Ident.Idx) Allocator.Error!void {
+    const match = self.store.getSourceExpr(expr).e_match;
+    if (match.is_try_suffix) return;
+    _ = try self.incomplete_matches.append(self.gpa, .{
+        .expr = expr,
+        .constructed = if (tags) |names| try self.match_constructed_tags.appendSlice(self.gpa, names) else null,
+    });
+}
+
 /// A `match` or destructure whose exhaustiveness checking left to be decided
 /// after checking (`exhaustiveness_obligations`). Its index in the module's
 /// list is the checked exhaustiveness site id.
@@ -1404,6 +1422,8 @@ platform_requirement_identity_vars: collections.SafeList(types_mod.Var),
 /// Exhaustiveness checks checking left to evaluation or to the build's
 /// diagnostics, indexed by checked exhaustiveness site id.
 exhaustiveness_obligations: ExhaustivenessObligation.SafeList,
+match_constructed_tags: collections.SafeList(Ident.Idx),
+incomplete_matches: collections.SafeList(IncompleteMatch),
 /// Generated-codec relations carried by those schemes. Sorted by source node;
 /// multiple requirements for one binding occupy one contiguous run.
 binding_scheme_codec_requirements: BindingSchemeCodecRequirement.SafeList,
@@ -1840,6 +1860,8 @@ pub fn initWithSourceDigest(
         .platform_requirement_solutions = try PlatformRequirementSolution.SafeList.initCapacity(gpa, 0),
         .platform_requirement_identity_vars = try collections.SafeList(types_mod.Var).initCapacity(gpa, 0),
         .exhaustiveness_obligations = try ExhaustivenessObligation.SafeList.initCapacity(gpa, 0),
+        .match_constructed_tags = .{},
+        .incomplete_matches = .{},
         .binding_scheme_codec_requirements = try BindingSchemeCodecRequirement.SafeList.initCapacity(gpa, 4),
         .generated_codec_derivations = try GeneratedCodecDerivation.SafeList.initCapacity(gpa, 4),
         .generated_codec_calls = try GeneratedCodecCall.SafeList.initCapacity(gpa, 16),
@@ -1909,6 +1931,8 @@ pub fn deinit(self: *Self) void {
     self.platform_requirement_solutions.deinit(self.gpa);
     self.platform_requirement_identity_vars.deinit(self.gpa);
     self.exhaustiveness_obligations.deinit(self.gpa);
+    self.match_constructed_tags.deinit(self.gpa);
+    self.incomplete_matches.deinit(self.gpa);
     self.binding_scheme_codec_requirements.deinit(self.gpa);
     self.generated_codec_derivations.deinit(self.gpa);
     self.generated_codec_calls.deinit(self.gpa);
@@ -4498,6 +4522,8 @@ pub const Serialized = extern struct {
     platform_requirement_solutions: PlatformRequirementSolution.SafeList.Serialized,
     platform_requirement_identity_vars: collections.SafeList(types_mod.Var).Serialized,
     exhaustiveness_obligations: ExhaustivenessObligation.SafeList.Serialized,
+    match_constructed_tags: collections.SafeList(Ident.Idx).Serialized,
+    incomplete_matches: collections.SafeList(IncompleteMatch).Serialized,
     binding_scheme_codec_requirements: BindingSchemeCodecRequirement.SafeList.Serialized,
     generated_codec_derivations: GeneratedCodecDerivation.SafeList.Serialized,
     generated_codec_calls: GeneratedCodecCall.SafeList.Serialized,
@@ -4635,6 +4661,8 @@ pub const Serialized = extern struct {
         try self.platform_requirement_solutions.serialize(&env.platform_requirement_solutions, allocator, writer);
         try self.platform_requirement_identity_vars.serialize(&env.platform_requirement_identity_vars, allocator, writer);
         try self.exhaustiveness_obligations.serialize(&env.exhaustiveness_obligations, allocator, writer);
+        try self.match_constructed_tags.serialize(&env.match_constructed_tags, allocator, writer);
+        try self.incomplete_matches.serialize(&env.incomplete_matches, allocator, writer);
         try self.binding_scheme_codec_requirements.serialize(&env.binding_scheme_codec_requirements, allocator, writer);
         try self.generated_codec_derivations.serialize(&env.generated_codec_derivations, allocator, writer);
         try self.generated_codec_calls.serialize(&env.generated_codec_calls, allocator, writer);
@@ -4757,6 +4785,8 @@ pub const Serialized = extern struct {
             .platform_requirement_solutions = self.platform_requirement_solutions.deserializeInto(base_addr),
             .platform_requirement_identity_vars = self.platform_requirement_identity_vars.deserializeInto(base_addr),
             .exhaustiveness_obligations = self.exhaustiveness_obligations.deserializeInto(base_addr),
+            .match_constructed_tags = self.match_constructed_tags.deserializeInto(base_addr),
+            .incomplete_matches = self.incomplete_matches.deserializeInto(base_addr),
             .binding_scheme_codec_requirements = self.binding_scheme_codec_requirements.deserializeInto(base_addr),
             .generated_codec_derivations = self.generated_codec_derivations.deserializeInto(base_addr),
             .generated_codec_calls = self.generated_codec_calls.deserializeInto(base_addr),
