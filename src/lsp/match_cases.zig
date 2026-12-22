@@ -45,17 +45,18 @@ pub fn missingCasesInsertion(
     const close = region.end.offset - 1;
     std.debug.assert(source[close] == '}');
 
-    const match = env.store.getExpr(match_expr).e_match;
-    const first_branch = env.store.getMatchBranch(env.store.sliceMatchBranches(match.branches)[0]);
-    const first_pattern = env.store.getMatchBranchPattern(env.store.sliceMatchBranchPatterns(first_branch.patterns)[0]).pattern;
-    const first = env.store.getPatternRegion(first_pattern).start.offset;
+    const branches = env.store.sliceMatchBranches(env.store.getSourceExpr(match_expr).e_match.branches);
+    const first: ?u32 = if (branches.len == 0) null else blk: {
+        const patterns = env.store.sliceMatchBranchPatterns(env.store.getMatchBranch(branches[0]).patterns);
+        break :blk env.store.getPatternRegion(env.store.getMatchBranchPattern(patterns[0]).pattern).start.offset;
+    };
 
     const lines = env.getLineStartsAll();
     const close_line = lines[pos.lineContaining(lines, close)];
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
 
-    if (close_line <= start) {
+    if (close_line <= start and first != null) {
         // Written on one line: stay on it, separated by commas.
         const body = std.mem.trimEnd(u8, source[start..close], " \t");
         for (cases, 0..) |case, i| {
@@ -67,10 +68,10 @@ pub fn missingCasesInsertion(
 
     // One branch per line, indented like the first branch when it opens its
     // line, and otherwise one level in from the line the match is on.
-    const before_first = source[lines[pos.lineContaining(lines, first)]..first];
+    const before_first = if (first) |offset| source[lines[pos.lineContaining(lines, offset)]..offset] else "";
     const match_line = source[lines[pos.lineContaining(lines, start)]..start];
     const base_indent = match_line[0 .. match_line.len - std.mem.trimStart(u8, match_line, " \t").len];
-    const first_opens_line = std.mem.trim(u8, before_first, " \t").len == 0;
+    const first_opens_line = first != null and std.mem.trim(u8, before_first, " \t").len == 0;
     const indent = if (first_opens_line) before_first else base_indent;
     const extra: []const u8 = if (first_opens_line) "" else if (std.mem.endsWith(u8, base_indent, "\t")) "\t" else "    ";
 
