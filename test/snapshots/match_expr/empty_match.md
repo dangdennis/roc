@@ -37,10 +37,6 @@ EMPTY MATCH - empty_match.md:1:1:1:6
 			(annotation-end)
 			(line-break)
 			(line-break)
-			(annotated code "match")
-			(reflow " is reserved by Roc, so it cannot be used as a name in this position.")
-			(line-break)
-			(line-break)
 			(source-region (file "empty_match.md") (start 1 1) (end 1 6) (annotation error) (line-text "match 42 {}")))))
 ~~~
 # TOKENS
@@ -50,15 +46,21 @@ EndOfFile,
 ~~~
 # PARSE
 ~~~clojure
-(e-malformed (reason "match_has_no_branches"))
+(e-match
+	(e-int (raw "42"))
+	(branches))
 ~~~
 # FORMATTED
 ~~~roc
-
+NO CHANGE
 ~~~
 # CANONICALIZE
 ~~~clojure
-(e-runtime-error (tag "expr_syntax_error"))
+(e-match
+	(match
+		(cond
+			(e-num (value "42")))
+		(branches)))
 ~~~
 # TYPES
 ~~~clojure
