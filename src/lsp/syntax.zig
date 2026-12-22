@@ -2695,11 +2695,6 @@ pub const SyntaxChecker = struct {
 
         self.logDebug(.build, "codeAction: document {s} reused={}", .{ build.absolute_path, build.reused });
 
-        if (!build.build_succeeded) {
-            self.logDebug(.build, "codeAction: build unavailable for {s}", .{build.absolute_path});
-            return null;
-        }
-
         const module_env = build.getModuleEnv() orelse return null;
 
         // A selection reaching the last line ends one line past the document,
@@ -2720,8 +2715,12 @@ pub const SyntaxChecker = struct {
         }
 
         const eol = documentLineEnding(module_env, override_text);
-        try self.appendAnnotationActions(module_env, start_offset, end_offset, eol, &actions);
-        try self.appendExpectTestActions(module_env, start_offset, end_offset, eol, &actions);
+        // These rewrite whole definitions, so they need a module parsed
+        // without recovery. A `match` answers for itself.
+        if (build.build_succeeded) {
+            try self.appendAnnotationActions(module_env, start_offset, end_offset, eol, &actions);
+            try self.appendExpectTestActions(module_env, start_offset, end_offset, eol, &actions);
+        }
         try self.appendMatchCaseActions(module_env, start_offset, end_offset, eol, &actions);
 
         return CodeActionsResult{

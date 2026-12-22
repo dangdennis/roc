@@ -1190,7 +1190,8 @@ const CollectMatchesContext = struct {
     results: std.ArrayList(CIR.Expr.Idx) = .empty,
     oom: ?std.mem.Allocator.Error = null,
 
-    fn visitExprPre(ctx: *CollectMatchesContext, expr_idx: CIR.Expr.Idx, expr: CIR.Expr) VisitAction {
+    fn visitExprPre(ctx: *CollectMatchesContext, expr_idx: CIR.Expr.Idx, _: CIR.Expr) VisitAction {
+        const expr = ctx.store.getSourceExpr(expr_idx);
         if (expr != .e_match or expr.e_match.is_try_suffix) return .continue_traversal;
         const region = ctx.store.getExprRegion(expr_idx);
         if (region.end.offset < ctx.start_offset or region.start.offset > ctx.end_offset) return .continue_traversal;

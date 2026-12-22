@@ -109,3 +109,32 @@ test "missing cases - every listed pattern covers a nominal union written as sou
         \\label = |color| match color { Red => "red" }
     , 64, &.{ "Blue(_)", "Green" });
 }
+
+test "missing cases - an empty match lists its condition's constructors" {
+    try expectMissing(
+        \\label : [Ready, Busy(Str), Done] -> Str
+        \\label = |state| match state {}
+    , 64, &.{ "Busy(_)", "Done", "Ready" });
+}
+
+test "missing cases - an empty match on a tuple lists the product, within its limit" {
+    // `Err` holds an empty type, so it has no values to match.
+    const source =
+        \\label : (Bool, Try(Str, []), Bool) -> Str
+        \\label = |triple| match triple {}
+    ;
+    try expectMissing(source, 4, &.{ "(False, Ok(_), False)", "(False, Ok(_), True)", "(True, Ok(_), False)", "(True, Ok(_), True)" });
+    try expectMissing(source, 3, null);
+}
+
+test "missing cases - an empty match without a closed set of constructors offers none" {
+    try expectMissing(
+        \\label : U64 -> Str
+        \\label = |n| match n {}
+    , 64, null);
+    try expectMissing(
+        \\Origin := [ListMap, IterMap, ..]
+        \\label : Origin -> Str
+        \\label = |origin| match origin {}
+    , 64, null);
+}
