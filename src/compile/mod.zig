@@ -3,6 +3,7 @@
 const std = @import("std");
 const threading_mod = @import("threading.zig");
 
+pub const CheckedDocument = @import("checked_document.zig");
 pub const pattern_render = @import("pattern_render.zig");
 pub const package = @import("compile_package.zig");
 pub const build = @import("compile_build.zig");
@@ -66,6 +67,7 @@ pub const CoreCtx = @import("ctx").CoreCtx;
 // }
 
 test "compile tests" {
+    std.testing.refAllDecls(CheckedDocument);
     std.testing.refAllDecls(pattern_render);
     if (!threading_mod.is_freestanding) {
         std.testing.refAllDecls(artifacts);

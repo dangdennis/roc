@@ -16324,6 +16324,9 @@ fn checkFileInternal(self: *Self, skip_numeric_defaults: bool) std.mem.Allocator
     const trace = tracy.trace(@src());
     defer trace.end();
 
+    self.cir.incomplete_matches.clearRetainingCapacity();
+    self.cir.match_constructed_tags.clearRetainingCapacity();
+
     // Canonicalization made every variable the store holds before checking
     // fills it up to the module's nodes, and checking makes the rest.
     self.canonical_vars = .{
@@ -39488,6 +39491,7 @@ fn resumeMatchCheck(self: *Self, task: *ExprTask, state: *MatchCheck, env: *Env,
 
         // Report non-exhaustive match if any patterns are missing
         if (!result.is_exhaustive) {
+            try self.cir.recordIncompleteMatch(expr_idx, cond_constructed_tags);
             const condition_snapshot = try self.snapshotVarForError(cond_var);
 
             // Format missing patterns and store in problems store for lifecycle management
