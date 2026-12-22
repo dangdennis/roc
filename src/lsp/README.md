@@ -12,7 +12,7 @@ The following requests are handled:
 - `textDocument/documentHighlight`
 - `textDocument/references`
 - `textDocument/inlayHint`
-- `textDocument/codeAction`
+- `textDocument/codeAction` (including **Add missing match cases**, which inserts `...` bodies for missing patterns)
 - `textDocument/formatting`
 - `textDocument/foldingRange`
 - `textDocument/selectionRange`

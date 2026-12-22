@@ -1,13 +1,6 @@
 //! Handler for LSP `textDocument/codeAction` requests.
 //!
-//! Two actions are offered, both written from the checked types rather than
-//! from the text on screen: an annotation carrying a binding's inferred type,
-//! and an `expect` that calls a top-level function.
-//!
-//! Neither is offered unless it can be written in full. A document that does
-//! not build has no types to read, and a function whose parameters have no
-//! obvious literal value gets no generated test - handing the author source
-//! that does not compile is worse than offering nothing.
+//! Select providers before preparing the document or generating edits.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -116,6 +109,12 @@ pub fn handler(comptime ServerType: type) type {
             const start = try readPosition(self, id, range_value.object, "start") orelse return;
             const end = try readPosition(self, id, range_value.object, "end") orelse return;
 
+            const quickfix = contextAdmits(obj, "quickfix");
+            const rewrite = contextAdmits(obj, "refactor.rewrite");
+            if (!quickfix and !rewrite) {
+                try self.sendResponse(id, &[_]CodeAction{});
+                return;
+            }
             const doc = self.doc_store.get(uri);
             const text = if (doc) |d| d.text else null;
 
@@ -126,6 +125,7 @@ pub fn handler(comptime ServerType: type) type {
                 start.character,
                 end.line,
                 end.character,
+                .{ .quickfix = quickfix, .refactor_rewrite = rewrite },
             ) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => {
@@ -153,7 +153,6 @@ pub fn handler(comptime ServerType: type) type {
             // so every action can point into the same stable list.
             try edits.ensureTotalCapacity(self.allocator, result.actions.len);
             for (result.actions) |action| {
-                if (!contextAdmits(obj, action.kind)) continue;
                 edits.appendAssumeCapacity(.{
                     .range = workspace_edit.toRange(action.range),
                     .newText = action.new_text,
