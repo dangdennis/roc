@@ -1832,3 +1832,38 @@ test "empty match recovery retains a checked condition and rejects the expressio
     try std.testing.expectEqual(2, condition.structure.tuple.elems.count);
     try std.testing.expect(env.types.resolveVar(ModuleEnv.varFrom(idx)).desc.content == .err);
 }
+
+test "coverage budgets change only the retained examples on a checked match" {
+    const exhaustive = @import("../exhaustive.zig");
+    const ModuleEnv = @import("can").ModuleEnv;
+    var t = try TestEnv.init("Test",
+        \\label : [A, B, C, D, E, F, G, H, I, J] -> Str
+        \\label = |tag| match tag { A => "a" }
+    );
+    defer t.deinit();
+    const env = t.module_env;
+    const expr = env.store.getSourceExpr(try t.defExpr("label")).e_lambda.body;
+    const match = env.store.getSourceExpr(expr).e_match;
+    const before = try t.allocDefType(std.testing.allocator, "label");
+    defer std.testing.allocator.free(before);
+    var cache = exhaustive.NominalOpenCache.init(t.gpa);
+    defer cache.deinit();
+    for ([_]usize{ 0, 8, 9, 64, 1 }) |limit| {
+        var arena = @import("base").SingleThreadArena.init(t.gpa);
+        defer arena.deinit();
+        const result = try exhaustive.checkMatchWithOptions(&arena, &env.types, env, &env.store, .{
+            .idents = env.getIdentStoreConst(),
+            .open_cache = &cache,
+            .builtin_module = env.idents.builtin_module,
+            .list = env.idents.list,
+            .builtin_list = env.idents.builtin_list,
+        }, match.branches, ModuleEnv.varFrom(match.cond), env.store.getExprRegion(expr), null, .{ .max_missing_patterns = limit });
+        try std.testing.expect(!result.is_exhaustive);
+        try std.testing.expectEqual(@min(limit, 9), result.missing_patterns.len);
+        try std.testing.expectEqual(limit >= 9, result.unlisted_missing == .none);
+        try std.testing.expectEqual(0, result.ext_vars_to_close.len);
+        const after = try t.allocDefType(std.testing.allocator, "label");
+        defer std.testing.allocator.free(after);
+        try std.testing.expectEqualStrings(before, after);
+    }
+}
