@@ -1037,6 +1037,93 @@ pub const PatternResolveError = error{
 
 // Helper types and functions for pattern resolution
 
+const SourcePattern = @import("source_pattern.zig").Pattern;
+
+/// Expand closed constructor families for source generation. An empty matrix
+/// needs just a wildcard for coverage, so this is deliberately separate from
+/// the diagnostic witness walk. Result shapes outlive the temporary type view.
+pub fn enumerateCases(
+    arena: Allocator,
+    env: *const Can.ModuleEnv,
+    condition: CIR.Expr.Idx,
+    max_cases: usize,
+    max_depth: usize,
+) EnumerationError![]const SourcePattern {
+    var cache = NominalOpenCache.init(arena);
+    defer cache.deinit();
+    const idents: BuiltinIdents = .{
+        .idents = env.getIdentStoreConst(),
+        .open_cache = &cache,
+        .builtin_module = env.idents.builtin_module,
+        .list = env.idents.list,
+        .builtin_list = env.idents.builtin_list,
+    };
+    const reader = cache.reader(&env.types);
+    const enumerator = CaseEnumerator{ .arena = arena, .store = reader, .builtins = idents };
+    return enumerator.expand(Can.ModuleEnv.varFrom(condition), max_cases, max_depth);
+}
+
+const EnumerationError = Allocator.Error || error{ Unsupported, InvalidCondition, ExceedsBudget };
+
+const CaseEnumerator = struct {
+    arena: Allocator,
+    store: *TypeStore,
+    builtins: BuiltinIdents,
+
+    fn expand(self: CaseEnumerator, input: Var, limit: usize, depth: usize) EnumerationError![]const SourcePattern {
+        if (depth == 0 or limit == 0) return error.ExceedsBudget;
+        const resolved = try resolveType(self.store, input);
+        const content = resolved.desc.content;
+        if (content == .err) return error.InvalidCondition;
+        if (content == .alias) return self.expand(self.store.getAliasBackingVar(content.alias), limit, depth - 1);
+        if (content != .structure) return error.Unsupported;
+        switch (content.structure) {
+            .nominal_type => |nominal| {
+                if (nominal.isOpaque()) return error.Unsupported;
+                const backing = try openNominalBacking(self.store, self.builtins, resolved.var_, nominal) orelse return error.InvalidCondition;
+                return self.expand(backing, limit, depth - 1);
+            },
+            .tag_union => |tags| {
+                const family = (try buildUnionFromTagUnion(self.arena, self.store, tags)).success;
+                var patterns: std.ArrayList(SourcePattern) = .empty;
+                for (family.alternatives) |alt| {
+                    const name = alt.name.tag;
+                    if (name.eql(Ident.Idx.NONE)) return error.Unsupported;
+                    if (!try areAllCtorArgTypesInhabited(self.store, self.builtins, alt.tagArgs())) continue;
+                    if (patterns.items.len == limit) return error.ExceedsBudget;
+                    const args = try self.arena.alloc(SourcePattern, alt.arity);
+                    @memset(args, .wildcard);
+                    try patterns.append(self.arena, .{ .tag = .{ .name = name, .args = args } });
+                }
+                if (patterns.items.len == 0) return error.Unsupported;
+                return patterns.items;
+            },
+            .tuple => |tuple| {
+                const elems = self.store.sliceVars(tuple.elems);
+                const columns = try self.arena.alloc([]const SourcePattern, elems.len);
+                var count: usize = 1;
+                for (elems, columns) |elem, *column| {
+                    column.* = try self.expand(elem, limit / count, depth - 1);
+                    count *= column.len;
+                }
+                // Only materialize complete rows. The rightmost column varies fastest.
+                const rows = try self.arena.alloc(SourcePattern, count);
+                for (rows, 0..) |*row, i| {
+                    var stride = count;
+                    const cells = try self.arena.alloc(SourcePattern, columns.len);
+                    for (columns, cells) |column, *cell| {
+                        stride /= column.len;
+                        cell.* = column[(i / stride) % column.len];
+                    }
+                    row.* = .{ .tuple = cells };
+                }
+                return rows;
+            },
+            .record, .empty_record, .empty_tag_union, .fn_pure, .fn_effectful, .fn_unbound => return error.Unsupported,
+        }
+    }
+};
+
 const UnionResult = union(enum) {
     success: Union,
     not_a_union,

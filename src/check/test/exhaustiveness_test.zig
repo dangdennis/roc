@@ -1867,3 +1867,30 @@ test "coverage budgets change only the retained examples on a checked match" {
         try std.testing.expectEqualStrings(before, after);
     }
 }
+
+test "constructor enumeration omits impossible payloads and honors exact product limits" {
+    const exhaustive = @import("../exhaustive.zig");
+    var t = try TestEnv.init("Test",
+        \\input : (Bool, Try(Str, []), Bool)
+        \\input = (True, Ok("yes"), False)
+    );
+    defer t.deinit();
+    const input = try t.defExpr("input");
+    var arena = @import("base").SingleThreadArena.init(std.testing.allocator);
+    defer arena.deinit();
+    const env = t.module_env;
+    try std.testing.expectError(error.ExceedsBudget, exhaustive.enumerateCases(arena.allocator(), env, input, 3, 32));
+    try std.testing.expectError(error.ExceedsBudget, exhaustive.enumerateCases(arena.allocator(), env, input, 4, 1));
+    const cases = try exhaustive.enumerateCases(arena.allocator(), env, input, 4, 32);
+    try std.testing.expectEqual(4, cases.len);
+    for (cases, 0..) |row, i| {
+        const cells = row.tuple;
+        try std.testing.expectEqual(3, cells.len);
+        const idents = env.getIdentStoreConst();
+        try std.testing.expectEqualStrings(if (i < 2) "False" else "True", idents.getText(cells[0].tag.name));
+        try std.testing.expectEqualStrings("Ok", idents.getText(cells[1].tag.name));
+        try std.testing.expectEqual(1, cells[1].tag.args.len);
+        try std.testing.expect(cells[1].tag.args[0] == .wildcard);
+        try std.testing.expectEqualStrings(if (i % 2 == 0) "False" else "True", idents.getText(cells[2].tag.name));
+    }
+}
