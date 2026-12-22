@@ -3,6 +3,8 @@
 const std = @import("std");
 const threading_mod = @import("threading.zig");
 
+/// Missing `match` cases as source, for editors.
+pub const MissingCases = @import("check").MissingCases;
 pub const package = @import("compile_package.zig");
 pub const build = @import("compile_build.zig");
 pub const targets_config = @import("targets_config.zig");

@@ -18,6 +18,8 @@ pub const report = @import("report.zig");
 pub const module_reports = @import("module_reports.zig");
 /// **Exhaustiveness Checking**
 pub const exhaustive = @import("exhaustive.zig");
+/// Missing `match` cases as source, for editors.
+pub const MissingCases = @import("missing_cases.zig");
 pub const ExhaustivenessContext = @import("exhaustiveness_context.zig");
 pub const TypedCIR = @import("typed_cir.zig");
 pub const CheckedIds = @import("checked_ids.zig");
@@ -68,6 +70,7 @@ test "check tests" {
     std.testing.refAllDecls(@import("Check.zig"));
     std.testing.refAllDecls(@import("exhaustive.zig"));
     std.testing.refAllDecls(@import("exhaustiveness_context.zig"));
+    std.testing.refAllDecls(@import("missing_cases.zig"));
     std.testing.refAllDecls(@import("occurs.zig"));
     std.testing.refAllDecls(@import("problem.zig"));
     std.testing.refAllDecls(@import("problem/context.zig"));
@@ -123,6 +126,7 @@ test "check tests" {
     std.testing.refAllDecls(@import("test/generalize_redirect_test.zig"));
     std.testing.refAllDecls(@import("test/row_union_normalization_test.zig"));
     std.testing.refAllDecls(@import("test/wide_row_growth_test.zig"));
+    std.testing.refAllDecls(@import("test/missing_cases_test.zig"));
     std.testing.refAllDecls(@import("test/issue_13521_test.zig"));
     std.testing.refAllDecls(@import("test/exhaustiveness_test.zig"));
     std.testing.refAllDecls(@import("test/type_view_test.zig"));

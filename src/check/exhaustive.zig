@@ -259,7 +259,7 @@ pub const NominalOpenCache = struct {
     }
 
     /// One namespace for the complete mutation-free analysis.
-    fn reader(self: *NominalOpenCache, source: *types.Store) *TypeStore {
+    fn reader(self: *NominalOpenCache, source: *const types.Store) *TypeStore {
         if (self.views == null) self.views = if (self.shared) |shared|
             TypeView.initShared(self.allocator, source, shared)
         else
@@ -3167,7 +3167,7 @@ pub const max_listed_missing = 8;
 /// One row of patterns, one per column, that no row of a matrix matches.
 const MissingRow = struct {
     patterns: []const Pattern,
-    /// One of the first `max_listed_missing + 1` rows the walk found. Every
+    /// One of the first `limit + 1` rows the walk found. Every
     /// row a specialized matrix misses becomes exactly one row of the matrix
     /// it came from, so these are the match's first missing rows.
     listed: bool = false,
@@ -3210,6 +3210,7 @@ const ReachNode = struct {
 
 /// The state every step of one exhaustiveness walk shares.
 const ExhaustiveCtx = struct {
+    limit: usize,
     allocator: std.mem.Allocator,
     type_store: *TypeStore,
     builtin_idents: BuiltinIdents,
@@ -3278,15 +3279,15 @@ const ExhaustiveCtx = struct {
         // Whether the match misses unlisted tags decides how it is reported,
         // so the walk goes on until it finds such a row or checks every
         // matrix.
-        if (ctx.finds_unlisted_tags and ctx.found > max_listed_missing and ctx.unlisted_tags_type == null) {
+        if (ctx.finds_unlisted_tags and ctx.found > ctx.limit and ctx.unlisted_tags_type == null) {
             if (ctx.reaches_unlisted_tags == null) ctx.reaches_unlisted_tags = try ctx.reachesUnlistedTags(ctx.scrutinee_type);
             if (ctx.reaches_unlisted_tags.?) return false;
         }
         if (!ctx.finds_open_tails) {
-            if (ctx.found > max_listed_missing) ctx.stopped = true;
+            if (ctx.found > ctx.limit) ctx.stopped = true;
             return ctx.stopped;
         }
-        if (ctx.candidates == null and ctx.found > max_listed_missing) {
+        if (ctx.candidates == null and ctx.found > ctx.limit) {
             var candidates: collections.DenseMapUnmanaged(Var, void) = .empty;
             const reached = try ctx.reachOpenTails(ctx.scrutinee_type, ctx.scrutinee_constructed_tags);
             for (reached) |entry| try candidates.put(ctx.allocator, entry.tail, {});
@@ -3339,7 +3340,7 @@ const ExhaustiveCtx = struct {
         for (column_types.types, patterns) |col_type, *pattern| pattern.* = .{ .anything = col_type };
         ctx.found += 1;
         var rows: std.ArrayListUnmanaged(MissingRow) = .empty;
-        try rows.append(allocator, .{ .patterns = patterns, .listed = ctx.found <= max_listed_missing + 1 });
+        try rows.append(allocator, .{ .patterns = patterns, .listed = ctx.found <= ctx.limit +| 1 });
         if (!ctx.finds_open_tails) return rows.items;
         for (column_types.types, 0..) |col_type, i| {
             // Only the root call has constructed tags, and its one column is
@@ -3784,8 +3785,7 @@ const ExhaustiveStep = union(enum) {
 /// What a match's coverage check found.
 const Coverage = struct {
     /// The first missing rows of the match, in the order found, one pattern
-    /// per column: at most `max_listed_missing + 1`, which shows the list of
-    /// `max_listed_missing` is partial.
+    /// per column: at most one more than the requested limit.
     listed: []const []const Pattern,
     /// How many missing rows the check found.
     found: usize,
@@ -3822,9 +3822,11 @@ fn checkExhaustiveSketched(
     matrix: SketchedMatrix,
     column_types: ColumnTypes,
     constructed_tags: ?[]const Ident.Idx,
+    limit: usize,
 ) PatternResolveError!Coverage {
     std.debug.assert(column_types.types.len == 1);
     const run: WalkRun = .{
+        .limit = limit,
         .allocator = allocator,
         .type_store = type_store,
         .builtin_idents = builtin_idents,
@@ -3896,6 +3898,7 @@ fn witnessRow(rows: MissingRows, index: u32) []const Pattern {
 
 /// One match's coverage, walked with different tails closed.
 const WalkRun = struct {
+    limit: usize,
     allocator: std.mem.Allocator,
     type_store: *TypeStore,
     builtin_idents: BuiltinIdents,
@@ -3915,6 +3918,7 @@ const WalkRun = struct {
         var result: Result = .{
             .ctx = .{
                 .allocator = run.allocator,
+                .limit = run.limit,
                 .type_store = run.type_store,
                 .builtin_idents = run.builtin_idents,
                 .scrutinee_type = run.column_types.types[0],
@@ -3944,7 +3948,7 @@ const WalkRun = struct {
 fn coverage(walk: *const ExhaustiveCtx, rows: MissingRows, closed_tails: []const Var, closed_rows: []const []const Pattern) Allocator.Error!Coverage {
     var listed: std.ArrayListUnmanaged([]const Pattern) = .empty;
     for (rows) |row| if (row.listed) try listed.append(walk.allocator, row.patterns);
-    std.debug.assert(listed.items.len == @min(walk.found, max_listed_missing + 1));
+    std.debug.assert(listed.items.len == @min(walk.found, walk.limit +| 1));
     return .{
         .listed = listed.items,
         .found = walk.found,
@@ -4867,9 +4871,8 @@ pub fn checkRedundancySketched(
 pub const CheckResult = struct {
     /// Whether the match is exhaustive
     is_exhaustive: bool,
-    /// Diagnostic-only: the first missing patterns, at most
-    /// `max_listed_missing`. Analysis type metadata is detached before the
-    /// reader ends; only formatting is valid.
+    /// Bounded coverage witnesses. Analysis types are detached before
+    /// the reader ends. Only the pattern shapes and names remain valid.
     missing_patterns: []const Pattern,
     /// The missing patterns `missing_patterns` leaves out.
     unlisted_missing: problem.UnlistedMissingPatterns,
@@ -4908,7 +4911,7 @@ pub const CheckResult = struct {
 /// and its payload type is left exactly as solved.
 pub fn checkMatch(
     arena: *base.SingleThreadArena,
-    source_store: *types.Store,
+    source_store: *const types.Store,
     module_env: *const Can.ModuleEnv,
     node_store: *const NodeStore,
     input_idents: BuiltinIdents,
@@ -4916,6 +4919,23 @@ pub fn checkMatch(
     scrutinee_type: Var,
     overall_region: Region,
     scrutinee_constructed_tags: ?[]const Ident.Idx,
+) PatternResolveError!CheckResult {
+    return checkMatchListing(arena, source_store, module_env, node_store, input_idents, branches_span, scrutinee_type, overall_region, scrutinee_constructed_tags, max_listed_missing);
+}
+
+/// `checkMatch`, listing up to `limit` missing patterns instead of the sample
+/// a diagnostic shows. The limit never changes which tails the match closes.
+pub fn checkMatchListing(
+    arena: *base.SingleThreadArena,
+    source_store: *const types.Store,
+    module_env: *const Can.ModuleEnv,
+    node_store: *const NodeStore,
+    input_idents: BuiltinIdents,
+    branches_span: CIR.Expr.Match.Branch.Span,
+    scrutinee_type: Var,
+    overall_region: Region,
+    scrutinee_constructed_tags: ?[]const Ident.Idx,
+    limit: usize,
 ) PatternResolveError!CheckResult {
     var families: TagFamilies = .empty;
     var builtin_idents = input_idents;
@@ -4956,10 +4976,10 @@ pub fn checkMatch(
     );
 
     // Phase 3: Check exhaustiveness on non-redundant patterns
-    return finishCoverage(arena_alloc, type_store, builtin_idents, column_types, redundancy, scrutinee_constructed_tags);
+    return finishCoverage(arena_alloc, type_store, builtin_idents, column_types, redundancy, scrutinee_constructed_tags, limit);
 }
 
-fn finishCoverage(arena_alloc: Allocator, type_store: *TypeStore, builtin_idents: BuiltinIdents, column_types: ColumnTypes, redundancy: RedundancyResultSketched, scrutinee_constructed_tags: ?[]const Ident.Idx) PatternResolveError!CheckResult {
+fn finishCoverage(arena_alloc: Allocator, type_store: *TypeStore, builtin_idents: BuiltinIdents, column_types: ColumnTypes, redundancy: RedundancyResultSketched, scrutinee_constructed_tags: ?[]const Ident.Idx, limit: usize) PatternResolveError!CheckResult {
     const sketched_matrix = SketchedMatrix.init(arena_alloc, redundancy.non_redundant_rows);
     const found = try checkExhaustiveSketched(
         arena_alloc,
@@ -4968,10 +4988,11 @@ fn finishCoverage(arena_alloc: Allocator, type_store: *TypeStore, builtin_idents
         sketched_matrix,
         column_types,
         scrutinee_constructed_tags,
+        limit,
     );
 
     const closed = try exportClosedTails(arena_alloc, type_store, found.closed_tails, found.closed_rows);
-    const listed = found.listed[0..@min(found.listed.len, max_listed_missing)];
+    const listed = found.listed[0..@min(found.listed.len, limit)];
     const missing_patterns = try arena_alloc.alloc(Pattern, listed.len);
     for (listed, missing_patterns) |row, *pattern| {
         std.debug.assert(row.len == 1);
@@ -4981,10 +5002,10 @@ fn finishCoverage(arena_alloc: Allocator, type_store: *TypeStore, builtin_idents
     return .{
         .is_exhaustive = found.found == 0,
         .missing_patterns = missing_patterns,
-        .unlisted_missing = if (found.found <= max_listed_missing)
+        .unlisted_missing = if (found.found <= limit)
             .none
         else if (found.complete)
-            .{ .counted = found.found - max_listed_missing }
+            .{ .counted = found.found - limit }
         else
             .uncounted,
         .unlisted_tags_type = found.unlisted_tags_type,
@@ -5044,7 +5065,7 @@ pub fn checkDestructure(
         scrutinee_constructed_tags != null,
     );
 
-    return finishCoverage(arena_alloc, type_store, builtin_idents, column_types, redundancy, scrutinee_constructed_tags);
+    return finishCoverage(arena_alloc, type_store, builtin_idents, column_types, redundancy, scrutinee_constructed_tags, max_listed_missing);
 }
 
 /// Format a pattern for display in error messages.

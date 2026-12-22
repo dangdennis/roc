@@ -335,6 +335,7 @@ pub const specs = [_]integration_spec.Spec{
     .{ .name = "inlay hints show a reassigned var once", .run = inlayHintsShowReassignedVarOnce },
     .{ .name = "inlay hints carry the edit that writes their type down", .run = inlayHintsCarryTheirAnnotationEdit },
     .{ .name = "code actions annotate a binding with its inferred type", .run = codeActionsAnnotateInferredBinding },
+    .{ .name = "code actions add missing match cases", .run = codeActionsAddMissingMatchCases },
     .{ .name = "code actions generate an expect test for a function", .run = codeActionsGenerateExpectTest },
     .{ .name = "code actions offer an annotation and a test for one function", .run = codeActionsOfferBothForOneFunction },
     .{ .name = "code actions annotate a binding nested inside a function", .run = codeActionsAnnotateNestedBinding },
@@ -5753,6 +5754,71 @@ fn codeActionRequest(
     return try std.fmt.allocPrint(allocator,
         \\{{"jsonrpc":"2.0","id":{d},"method":"textDocument/codeAction","params":{{"textDocument":{{"uri":"{s}"}},"range":{{"start":{{"line":{d},"character":{d}}},"end":{{"line":{d},"character":{d}}}}},"context":{{"diagnostics":[]}}}}}}
     , .{ id, uri, start_line, start_character, end_line, end_character });
+}
+
+/// The fix uses the checked document, not diagnostics supplied by the client.
+pub fn codeActionsAddMissingMatchCases() integration_spec.SpecError!void {
+    const allocator = test_env.allocator;
+    var tmp = test_env.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try tmp.dir.realPathFileAlloc(test_env.io, ".", allocator);
+    defer allocator.free(tmp_path);
+    const fixture = try renameFixture(allocator, tmp_path, "MatchCases.roc");
+    defer allocator.free(fixture.path);
+    defer allocator.free(fixture.uri);
+
+    const source =
+        \\module [describe, complete, label, many]
+        \\
+        \\describe : [Ready, Busy(Str), Done] -> Str
+        \\describe = |state| match state {
+        \\  Ready => "ready" # keep this comment
+        \\}
+        \\
+        \\complete : Bool -> Str
+        \\complete = |flag| match flag { _ => "ok" }
+        \\
+        \\label : Bool -> Str
+        \\label = |flag| match flag { True => "😀" }
+        \\
+        \\many : [A, B, C, D, E, F, G, H, I, J] -> Str
+        \\many = |tag| match tag { A => "a" }
+    ;
+    const crlf = try std.mem.replaceOwned(u8, allocator, source, "\n", "\r\n");
+    defer allocator.free(crlf);
+    const request = try codeActionRequest(allocator, 2, fixture.uri, 3, 20, 3, 20);
+    defer allocator.free(request);
+    const complete = try codeActionRequest(allocator, 3, fixture.uri, 8, 20, 8, 20);
+    defer allocator.free(complete);
+    const single = try codeActionRequest(allocator, 4, fixture.uri, 11, 30, 11, 30);
+    defer allocator.free(single);
+    const truncated = try codeActionRequest(allocator, 5, fixture.uri, 14, 16, 14, 16);
+    defer allocator.free(truncated);
+    const responses = try runSessionResponses(allocator, tmp_path, fixture.uri, crlf, &.{ request, complete, single, truncated });
+    defer {
+        for (responses) |body| allocator.free(body);
+        allocator.free(responses);
+    }
+    var response = try responseById(allocator, responses, 2);
+    defer response.deinit();
+    const fix = try codeActionByPrefix(try response.result(), "Add missing match cases") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("quickfix", try stringField(fix, "kind"));
+    try expectInsertionAt(try codeActionEdit(fix, fixture.uri), 5, 0, "  Busy(_) => ...\r\n  Done => ...\r\n");
+
+    var other = try responseById(allocator, responses, 3);
+    defer other.deinit();
+    try std.testing.expect((try codeActionByPrefix(try other.result(), "Add missing match cases")) == null);
+
+    var single_response = try responseById(allocator, responses, 4);
+    defer single_response.deinit();
+    const single_fix = try codeActionByPrefix(try single_response.result(), "Add missing match cases") orelse return error.TestUnexpectedResult;
+    try expectInsertionAt(try codeActionEdit(single_fix, fixture.uri), 11, 40, ", False => ...");
+
+    // All nine branches are available even though the diagnostic lists eight.
+    var sample = try responseById(allocator, responses, 5);
+    defer sample.deinit();
+    const full = try codeActionByPrefix(try sample.result(), "Add missing match cases") orelse return error.TestUnexpectedResult;
+    try expectInsertionAt(try codeActionEdit(full, fixture.uri), 14, 33, ", B => ..., C => ..., D => ..., E => ..., F => ..., G => ..., H => ..., I => ..., J => ...");
 }
 
 /// Verifies the offered annotation carries the binding's inferred type, keeps

@@ -28,6 +28,7 @@ const BuildEnvHandle = @import("build_env_handle.zig").BuildEnvHandle;
 const doc_comments = @import("doc_comments.zig");
 const rename_rules = @import("rename.zig");
 const code_action = @import("code_action.zig");
+const match_cases = @import("match_cases.zig");
 const source_symbols = @import("source_symbols.zig");
 
 const BuildEnv = compile.BuildEnv;
@@ -2721,6 +2722,7 @@ pub const SyntaxChecker = struct {
         const eol = documentLineEnding(module_env, override_text);
         try self.appendAnnotationActions(module_env, start_offset, end_offset, eol, &actions);
         try self.appendExpectTestActions(module_env, start_offset, end_offset, eol, &actions);
+        try self.appendMatchCaseActions(module_env, start_offset, end_offset, eol, &actions);
 
         return CodeActionsResult{
             .actions = try actions.toOwnedSlice(self.allocator),
@@ -2839,6 +2841,33 @@ pub const SyntaxChecker = struct {
                 },
                 .new_text = new_text,
             });
+        }
+    }
+
+    /// Add one action per `match` in the range that leaves patterns uncovered,
+    /// when all of them can be written.
+    fn appendMatchCaseActions(
+        self: *SyntaxChecker,
+        module_env: *ModuleEnv,
+        start_offset: u32,
+        end_offset: u32,
+        eol: []const u8,
+        actions: *std.ArrayList(CodeAction),
+    ) Allocator.Error!void {
+        var matches = try cir_queries.collectMatchesInRange(module_env, start_offset, end_offset, self.allocator);
+        defer matches.deinit(self.allocator);
+
+        for (matches.items) |match_expr| {
+            const edit = try match_cases.missingCasesInsertion(self.allocator, module_env, match_expr, eol) orelse continue;
+            errdefer self.allocator.free(edit.new_text);
+            const range = cir_queries.regionToRange(module_env, .from_raw_offsets(edit.offset, edit.offset)) orelse {
+                self.allocator.free(edit.new_text);
+                continue;
+            };
+            const line = pos.lineContaining(module_env.getLineStartsAll(), module_env.store.getExprRegion(match_expr).start.offset);
+            const title = try std.fmt.allocPrint(self.allocator, "Add missing match cases (line {d})", .{line + 1});
+            errdefer self.allocator.free(title);
+            try actions.append(self.allocator, .{ .title = title, .kind = "quickfix", .range = range, .new_text = edit.new_text });
         }
     }
 
