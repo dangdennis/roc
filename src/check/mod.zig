@@ -18,6 +18,7 @@ pub const report = @import("report.zig");
 pub const module_reports = @import("module_reports.zig");
 /// **Exhaustiveness Checking**
 pub const exhaustive = @import("exhaustive.zig");
+pub const SourcePattern = @import("source_pattern.zig").Pattern;
 pub const ExhaustivenessContext = @import("exhaustiveness_context.zig");
 pub const TypedCIR = @import("typed_cir.zig");
 pub const CheckedIds = @import("checked_ids.zig");

@@ -712,6 +712,7 @@ pub const UnresolvedRows = struct {
 /// no recorded digits gets a fresh unique id—the conservative pre-interner
 /// occurrence identity.
 pub const NumeralKeyInterner = struct {
+    literal_regions: ?*LiteralRegions = null,
     module_env: *const Can.ModuleEnv,
     /// Keys borrow the module's digit bytes, which outlive the check.
     map: std.HashMapUnmanaged(types.numeral.Exact, u32, ExactContext, std.hash_map.default_max_load_percentage) = .empty,
@@ -960,6 +961,9 @@ fn convertPatternNode(
         .runtime_error => .anything,
         .deferred_import_ref => exhaustiveInvariant("deferred import reference pattern reached exhaustiveness checking", .{}),
     };
+    if (numeral_keys.literal_regions) |regions| {
+        if (item.dest.* == .literal) try regions.put(allocator, item.dest.literal, store.getPatternRegion(pattern_idx));
+    }
 }
 
 /// Convert all branches of a match expression to unresolved pattern rows.
@@ -3088,10 +3092,15 @@ fn missingRowWithHead(allocator: std.mem.Allocator, head: Pattern, rest: []const
 /// tell a complete list from a partial one.
 pub const max_listed_missing = 8;
 
+/// Original spellings for literal heads in missing rows, including exact
+/// numerals and escaped strings. Keys have the same lifetime as the walk.
+pub const LiteralRegions = std.AutoHashMapUnmanaged(Literal, Region);
+
 /// Finding one more example proves truncation. This bound never
 /// short-circuits discovery of the inference tails the checker must close.
 pub const CoverageOptions = struct {
     max_missing_patterns: usize = max_listed_missing,
+    literal_regions: ?*LiteralRegions = null,
 };
 
 /// One row of patterns, one per column, that no row of a matrix matches.
@@ -4751,7 +4760,7 @@ pub fn checkMatchWithOptions(
     const arena_alloc = arena.allocator();
 
     // Phase 1: Convert CIR patterns to sketched (unresolved) patterns
-    var numeral_keys = NumeralKeyInterner{ .module_env = module_env };
+    var numeral_keys = NumeralKeyInterner{ .module_env = module_env, .literal_regions = options.literal_regions };
     const sketched = try convertMatchBranches(
         arena_alloc,
         node_store,
