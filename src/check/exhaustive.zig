@@ -1040,6 +1040,101 @@ pub const PatternResolveError = error{
 
 // Helper types and functions for pattern resolution
 
+/// Expand closed constructor families for source generation. An empty matrix
+/// needs just a wildcard for coverage, so this is deliberately separate from
+/// the diagnostic witness walk. Result shapes outlive the temporary type view.
+pub fn enumerateCases(
+    arena: Allocator,
+    env: *const Can.ModuleEnv,
+    condition: CIR.Expr.Idx,
+    max_cases: usize,
+    max_depth: usize,
+) EnumerationError![]const Pattern {
+    var cache = NominalOpenCache.init(arena);
+    defer cache.deinit();
+    const idents: BuiltinIdents = .{
+        .idents = env.getIdentStoreConst(),
+        .open_cache = &cache,
+        .builtin_module = env.idents.builtin_module,
+        .list = env.idents.list,
+        .builtin_list = env.idents.builtin_list,
+    };
+    const reader = cache.reader(&env.types);
+    const enumerator = CaseEnumerator{ .arena = arena, .store = reader, .builtins = idents };
+    return enumerator.expand(Can.ModuleEnv.varFrom(condition), max_cases, max_depth);
+}
+
+const EnumerationError = Allocator.Error || error{ Unsupported, InvalidCondition, ExceedsBudget };
+
+const CaseEnumerator = struct {
+    arena: Allocator,
+    store: *TypeStore,
+    builtins: BuiltinIdents,
+
+    fn expand(self: CaseEnumerator, input: Var, limit: usize, depth: usize) EnumerationError![]const Pattern {
+        if (depth == 0 or limit == 0) return error.ExceedsBudget;
+        const resolved = try resolveType(self.store, input);
+        const content = resolved.desc.content;
+        if (content == .err) return error.InvalidCondition;
+        if (content == .alias) return self.expand(self.store.getAliasBackingVar(content.alias), limit, depth - 1);
+        if (content != .structure) return error.Unsupported;
+        switch (content.structure) {
+            .nominal_type => |nominal| {
+                if (nominal.isOpaque() or declaresUnlistedTags(self.store, nominal)) return error.Unsupported;
+                const backing = try openNominalBacking(self.store, self.builtins, resolved.var_, nominal) orelse return error.InvalidCondition;
+                // A pattern may leave out the type's name only when the backing
+                // is itself a tag union, as `Unifier.unifyTagUnionWithNominal`
+                // decides.
+                const backing_content = (try resolveType(self.store, backing)).desc.content;
+                if (backing_content == .err) return error.InvalidCondition;
+                if (backing_content != .structure or backing_content.structure != .tag_union) return error.Unsupported;
+                return self.expand(backing, limit, depth - 1);
+            },
+            .tag_union => |tags| {
+                const family = (try buildUnionFromTagUnion(self.arena, self.store, tags, false)).success;
+                var patterns: std.ArrayList(Pattern) = .empty;
+                for (family.alternatives) |alt| {
+                    const name = alt.name.tag;
+                    if (name.eql(Ident.Idx.NONE)) return error.Unsupported;
+                    if (!try areAllCtorArgTypesInhabited(self.store, self.builtins, alt.tagArgs())) continue;
+                    if (patterns.items.len == limit) return error.ExceedsBudget;
+                    const args = try self.arena.alloc(Pattern, alt.arity);
+                    @memset(args, .{ .anything = null });
+                    try patterns.append(self.arena, .{ .ctor = .{ .union_info = family, .tag_id = alt.tag_id, .args = args } });
+                }
+                if (patterns.items.len == 0) return error.Unsupported;
+                return patterns.items;
+            },
+            .tuple => |tuple| {
+                const elems = self.store.sliceVars(tuple.elems);
+                const columns = try self.arena.alloc([]const Pattern, elems.len);
+                var count: usize = 1;
+                for (elems, columns) |elem, *column| {
+                    column.* = try self.expand(elem, limit / count, depth - 1);
+                    count *= column.len;
+                }
+                // Only materialize complete rows. The rightmost column varies fastest.
+                const rows = try self.arena.alloc(Pattern, count);
+                const shape: Union = .{
+                    .alternatives = try self.arena.dupe(CtorInfo, &.{.{ .name = .{ .tag = Ident.Idx.NONE }, .tag_id = .only, .arity = @intCast(elems.len), .tag_args = .none }}),
+                    .render_as = .tuple,
+                };
+                for (rows, 0..) |*row, i| {
+                    var stride = count;
+                    const cells = try self.arena.alloc(Pattern, columns.len);
+                    for (columns, cells) |column, *cell| {
+                        stride /= column.len;
+                        cell.* = column[(i / stride) % column.len];
+                    }
+                    row.* = .{ .ctor = .{ .union_info = shape, .tag_id = .only, .args = cells } };
+                }
+                return rows;
+            },
+            .record, .empty_record, .empty_tag_union, .fn_pure, .fn_effectful, .fn_unbound => return error.Unsupported,
+        }
+    }
+};
+
 const UnionResult = union(enum) {
     success: Union,
     not_a_union,

@@ -199,3 +199,95 @@ test "missing cases - every listed pattern covers a nominal union written as sou
         \\label = |color| match color { Red => "red" }
     , 64, &.{ "Blue(_)", "Green" });
 }
+
+test "missing cases - an empty match lists its condition's constructors" {
+    try expectMissing(
+        \\label : [Ready, Busy(Str), Done] -> Str
+        \\label = |state| match state {}
+    , 64, &.{ "Busy(_)", "Done", "Ready" });
+}
+
+test "missing cases - an empty match on a tuple lists the product, within its limit" {
+    // `Err` holds an empty type, so it has no values to match.
+    const source =
+        \\label : (Bool, Try(Str, []), Bool) -> Str
+        \\label = |triple| match triple {}
+    ;
+    try expectMissing(source, 4, &.{ "(False, Ok(_), False)", "(False, Ok(_), True)", "(True, Ok(_), False)", "(True, Ok(_), True)" });
+    try expectMissing(source, 3, null);
+}
+
+test "missing cases - an empty match without a closed set of constructors offers none" {
+    try expectMissing(
+        \\label : U64 -> Str
+        \\label = |n| match n {}
+    , 64, null);
+    try expectMissing(
+        \\Origin := [ListMap, IterMap, ..]
+        \\label : Origin -> Str
+        \\label = |origin| match origin {}
+    , 64, null);
+}
+
+test "missing cases - an empty match offers none for a nominal type that patterns must name" {
+    // Patterns may leave out the name only when the backing is a tag union.
+    const cases = [_][]const u8{
+        \\Pair := (Bool, Bool)
+        \\label : Pair -> Str
+        \\label = |pair| match pair {}
+        ,
+        \\Pair := (Bool, Bool)
+        \\Renamed : Pair
+        \\label : Renamed -> Str
+        \\label = |pair| match pair {}
+        ,
+        \\Pair := (Bool, Bool)
+        \\Outer := Pair
+        \\label : Outer -> Str
+        \\label = |outer| match outer {}
+        ,
+        \\Shape : (Bool, Bool)
+        \\Pair := Shape
+        \\label : Pair -> Str
+        \\label = |pair| match pair {}
+        ,
+        \\Pair := (Bool, Bool)
+        \\label : (Bool, Pair) -> Str
+        \\label = |value| match value {}
+        ,
+        \\Color := [Red, Green]
+        \\Outer := Color
+        \\label : Outer -> Str
+        \\label = |outer| match outer {}
+        ,
+        \\Flag := Bool
+        \\label : Flag -> Str
+        \\label = |flag| match flag {}
+        ,
+        \\Tags : [Red, Green]
+        \\Outer := Tags
+        \\label : (Bool, Outer) -> Str
+        \\label = |value| match value {}
+        ,
+    };
+    for (cases) |source| try expectMissing(source, 64, null);
+}
+
+test "missing cases - an empty match looks through nominal unions and tuple aliases" {
+    try expectMissing(
+        \\Pair := (Bool, Bool)
+        \\Wrap := [A(Pair), B]
+        \\label : Wrap -> Str
+        \\label = |value| match value {}
+    , 64, &.{ "A(_)", "B" });
+    try expectMissing(
+        \\Pair : (Bool, Bool)
+        \\label : Pair -> Str
+        \\label = |pair| match pair {}
+    , 64, &.{ "(False, False)", "(False, True)", "(True, False)", "(True, True)" });
+    try expectMissing(
+        \\Color := [Red, Green]
+        \\label : (Bool, Color) -> Str
+        \\label = |value| match value {}
+    , 64, &.{ "(False, Green)", "(False, Red)", "(True, Green)", "(True, Red)" });
+}

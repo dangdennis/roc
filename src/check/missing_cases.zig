@@ -16,11 +16,19 @@ const CIR = Can.CIR;
 const Ident = base.Ident;
 const ModuleEnv = Can.ModuleEnv;
 
+/// How many aliases, nominal types and tuples deep constructors are looked for.
+const max_enumeration_depth = 32;
+
 /// Every pattern `match_expr` leaves uncovered, spelled as Roc source, in the
 /// order a diagnostic lists them. Null when no complete list can be written:
 /// more than `limit` patterns, a rejected match, a literal whose spelling the
 /// analysis does not keep, or a pattern that must name an imported type, whose
-/// name in this module depends on its imports. An exhaustive match has an empty list.
+/// name in this module depends on its imports. An exhaustive
+/// match has an empty list.
+///
+/// A match with no branches lists every constructor of its condition's type
+/// instead of the single `_` that would cover it, or null for a type without
+/// a closed set of constructors.
 ///
 /// The strings are allocated in `arena`.
 pub fn missingCases(
@@ -31,9 +39,17 @@ pub fn missingCases(
     limit: usize,
 ) Allocator.Error!?[]const []const u8 {
     if (!env.types.isSealed()) return null;
-    const expr = env.store.getExpr(match_expr);
+    const expr = env.store.getSourceExpr(match_expr);
     if (expr != .e_match) return null;
     const match = expr.e_match;
+    if (match.branches.span.len == 0) {
+        const patterns = exhaustive.enumerateCases(arena, env, match.cond, limit, max_enumeration_depth) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unsupported, error.InvalidCondition, error.ExceedsBudget => return null,
+        };
+        return try spell(arena, scratch, env, patterns);
+    }
+    if (env.store.getExpr(match_expr) != .e_match) return null;
     if (match.is_try_suffix or match.skip_exhaustiveness) return null;
     const cond_var = ModuleEnv.varFrom(match.cond);
     if (env.types.resolveVar(cond_var).desc.content == .err) return null;
@@ -58,8 +74,13 @@ pub fn missingCases(
     };
     if (result.unlisted_missing != .none) return null;
 
-    const cases = try arena.alloc([]const u8, result.missing_patterns.len);
-    for (result.missing_patterns, cases) |pattern, *case| {
+    return spell(arena, scratch, env, result.missing_patterns);
+}
+
+/// Write each pattern as Roc source, or null when one cannot be.
+fn spell(arena: Allocator, scratch: Allocator, env: *const ModuleEnv, patterns: []const exhaustive.Pattern) Allocator.Error!?[]const []const u8 {
+    const cases = try arena.alloc([]const u8, patterns.len);
+    for (patterns, cases) |pattern, *case| {
         if (try holdsUnspellable(scratch, env, pattern)) return null;
         var text = std.array_list.Managed(u8).init(arena);
         _ = try exhaustive.formatPattern(&text, env.getIdentStoreConst(), &env.common.strings, pattern, "_");

@@ -2650,7 +2650,7 @@ pub const SyntaxChecker = struct {
         title: []u8,
         /// The LSP `CodeActionKind` this belongs under.
         kind: []const u8,
-        /// Where the text goes. Both actions insert, so this range is empty.
+        /// Where the text goes. Every action inserts, so this range is empty.
         range: LspRange,
         /// The source to insert there. Owned by the result.
         new_text: []u8,
@@ -2669,15 +2669,16 @@ pub const SyntaxChecker = struct {
         }
     };
 
-    /// The `CodeActionKind` both offered actions belong to.
+    /// The `CodeActionKind` of the annotation and `expect` actions.
     const refactor_rewrite_kind = "refactor.rewrite";
 
     /// Offer the edits that apply to a requested range.
     ///
-    /// Two are offered today, both written from the checked types: an
-    /// annotation for a binding that infers its type, and an `expect` that
-    /// calls a top-level function. Both need types, so a document that does
-    /// not build offers nothing.
+    /// Three are offered today, all written from the checked types: an
+    /// annotation for a binding that infers its type, an `expect` that calls a
+    /// top-level function, and the cases a `match` is missing. The first two
+    /// need a document that parses without errors. The last does not, so that
+    /// a `match` with no branches yet can be filled in.
     pub fn getCodeActions(
         self: *SyntaxChecker,
         uri: []const u8,
@@ -2694,11 +2695,6 @@ pub const SyntaxChecker = struct {
         defer build.deinit();
 
         self.logDebug(.build, "codeAction: document {s} reused={}", .{ build.absolute_path, build.reused });
-
-        if (!build.build_succeeded) {
-            self.logDebug(.build, "codeAction: build unavailable for {s}", .{build.absolute_path});
-            return null;
-        }
 
         const module_env = build.getModuleEnv() orelse return null;
 
@@ -2720,8 +2716,12 @@ pub const SyntaxChecker = struct {
         }
 
         const eol = documentLineEnding(module_env, override_text);
-        try self.appendAnnotationActions(module_env, start_offset, end_offset, eol, &actions);
-        try self.appendExpectTestActions(module_env, start_offset, end_offset, eol, &actions);
+        // These rewrite whole definitions, so they need a module parsed
+        // without recovery. A `match` answers for itself.
+        if (build.build_succeeded) {
+            try self.appendAnnotationActions(module_env, start_offset, end_offset, eol, &actions);
+            try self.appendExpectTestActions(module_env, start_offset, end_offset, eol, &actions);
+        }
         try self.appendMatchCaseActions(module_env, start_offset, end_offset, eol, &actions);
 
         return CodeActionsResult{
