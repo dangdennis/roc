@@ -42113,6 +42113,7 @@ fn exhaustiveBuiltinIdents(self: *const Self, open_cache: *exhaustive.NominalOpe
         .builtin_module = self.cir.idents.builtin_module,
         .list = self.cir.idents.list,
         .builtin_list = self.cir.idents.builtin_list,
+        .import_mapping = &self.import_mapping,
     };
 }
 

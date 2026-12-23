@@ -303,6 +303,8 @@ pub const BuiltinIdents = struct {
     /// List type identifiers (unqualified and Builtin-qualified)
     list: Ident.Idx,
     builtin_list: Ident.Idx,
+    /// The names imported types are shown by, if the caller has them.
+    import_mapping: ?*const types.import_mapping.ImportMapping = null,
 
     /// Check if a nominal type is the builtin List type.
     pub fn isBuiltinListType(self: BuiltinIdents, nominal: types.NominalType) bool {
@@ -498,8 +500,9 @@ pub const CtorName = union(enum) {
 pub const RenderAs = union(enum) {
     /// Tag union
     tag,
-    /// Opaque type
-    opaque_type,
+    /// A nominal type written by name around a pattern for its backing, and
+    /// the module that declares it (see `nameNominals`).
+    opaque_type: base.ModuleIdentity.Idx,
     /// Record fields in specialization order, paired with the exact types the
     /// checker judged for their nested sub-patterns. For an optional field,
     /// this is the binder's `Try(payload, [MissingField])`, not the raw payload
@@ -5091,7 +5094,7 @@ fn finishCoverage(arena_alloc: Allocator, type_store: *TypeStore, builtin_idents
     const missing_patterns = try arena_alloc.alloc(Pattern, listed.len);
     for (listed, missing_patterns) |row, *pattern| {
         std.debug.assert(row.len == 1);
-        pattern.* = row[0];
+        pattern.* = try nameNominals(arena_alloc, type_store, builtin_idents, row[0], column_types.types[0]);
         try pattern.detachAnalysisTypes(arena_alloc);
     }
     return .{
@@ -5109,6 +5112,90 @@ fn finishCoverage(arena_alloc: Allocator, type_store: *TypeStore, builtin_idents
         .ext_vars_to_close = closed.tails,
         .uncovered_open_rows = closed.rows,
     };
+}
+
+/// `root` as a branch on a value of type `root_type` writes it: with the name
+/// of every nominal type a pattern cannot leave out. Coverage looks through
+/// nominal types, so its patterns name none.
+///
+/// A name can be left out only when the type's backing is itself a tag union or
+/// a record, as `Unifier.unifyTagUnionWithNominal` and `unifyRecordWithNominal`
+/// decide. A wildcard matches a value of any type. A literal is left as it is:
+/// the type may convert it, and coverage does not keep whether it was written
+/// inside a name.
+fn nameNominals(allocator: Allocator, store: *TypeStore, idents: BuiltinIdents, root: Pattern, root_type: Var) PatternResolveError!Pattern {
+    const Item = struct { pattern: *Pattern, type_var: Var };
+    var result = root;
+    var pending: std.ArrayList(Item) = .empty;
+    defer pending.deinit(allocator);
+    try pending.append(allocator, .{ .pattern = &result, .type_var = root_type });
+    while (pending.pop()) |item| {
+        switch (item.pattern.*) {
+            .anything, .literal => continue,
+            .ctor, .list => if (isOpenAlternative(item.pattern.*)) continue,
+        }
+
+        // Rows share their nested patterns, so each level is copied before
+        // names are written into it.
+        var pattern = item.pattern;
+        var type_var = item.type_var;
+        while (true) {
+            const resolved = try resolveType(store, type_var);
+            const nominal = switch (resolved.desc.content) {
+                .alias => |alias| {
+                    type_var = store.getAliasBackingVar(alias);
+                    continue;
+                },
+                .structure => |flat| if (flat == .nominal_type) flat.nominal_type else break,
+                .flex, .rigid, .field_presence, .err => break,
+            };
+            if (idents.isBuiltinListType(nominal)) break;
+            const backing = try openNominalBacking(store, idents, resolved.var_, nominal) orelse break;
+            const content = (try resolveType(store, backing)).desc.content;
+            if (content == .structure) switch (content.structure) {
+                .tag_union, .empty_tag_union, .record, .empty_record => break,
+                .tuple, .nominal_type, .fn_pure, .fn_effectful, .fn_unbound => {},
+            };
+            const name = nominal.ident.ident_idx;
+            const shown = if (idents.import_mapping) |mapping| mapping.get(name) orelse name else name;
+            const args = try allocator.dupe(Pattern, &.{pattern.*});
+            pattern.* = .{ .ctor = .{
+                .union_info = .{
+                    .alternatives = try allocator.dupe(CtorInfo, &.{.{ .name = .{ .opaque_type = shown }, .tag_id = .only, .arity = 1, .tag_args = .none }}),
+                    .render_as = .{ .opaque_type = nominal.origin_module },
+                },
+                .tag_id = .only,
+                .args = args,
+            } };
+            pattern = &args[0];
+            type_var = backing;
+        }
+
+        switch (pattern.*) {
+            .anything, .literal => {},
+            .ctor => |*ctor| {
+                const args = try allocator.dupe(Pattern, ctor.args);
+                ctor.args = args;
+                const arg_types: CtorArgTypes = switch (ctor.union_info.render_as) {
+                    .tag => ctor.union_info.alternatives[ctor.tag_id.toInt()].tagArgs(),
+                    .tuple => try getCtorArgTypes(store, idents, type_var, ctor.tag_id),
+                    .record => |record| {
+                        for (args, record.types) |*arg, arg_type| try pending.append(allocator, .{ .pattern = arg, .type_var = arg_type });
+                        continue;
+                    },
+                    .opaque_type => unreachable, // only this function writes names, outside the pattern it is at
+                };
+                for (args, 0..) |*arg, i| try pending.append(allocator, .{ .pattern = arg, .type_var = arg_types.get(store, i) });
+            },
+            .list => |*list| {
+                const elements = try allocator.dupe(Pattern, list.elements);
+                list.elements = elements;
+                const elem_type = try getListElemType(store, idents, type_var);
+                for (elements) |*elem| try pending.append(allocator, .{ .pattern = elem, .type_var = elem_type });
+            },
+        }
+    }
+    return result;
 }
 
 /// Perform exhaustiveness checking for a single destructuring pattern.
