@@ -42108,6 +42108,7 @@ fn exhaustiveBuiltinIdents(self: *const Self, open_cache: *exhaustive.NominalOpe
         .builtin_module = self.cir.idents.builtin_module,
         .list = self.cir.idents.list,
         .builtin_list = self.cir.idents.builtin_list,
+        .import_mapping = &self.import_mapping,
     };
 }
 
@@ -42165,55 +42166,58 @@ fn appendUniqueIdent(gpa: std.mem.Allocator, out: *std.ArrayList(Ident.Idx), ide
     try out.append(gpa, ident);
 }
 
-fn collectConstructedTagsForExpr(
-    self: *Self,
+/// Collect the tags `root` can evaluate to into `out`, or return false when
+/// it can evaluate to a value built anywhere else.
+pub fn collectConstructedTagsForExpr(
+    gpa: Allocator,
+    store: *const CIR.NodeStore,
     root: CIR.Expr.Idx,
     out: *std.ArrayList(Ident.Idx),
 ) Allocator.Error!bool {
     // Visit result positions in source order: each popped expression pushes
     // its result positions last-first.
     var pending: std.ArrayList(CIR.Expr.Idx) = .empty;
-    defer pending.deinit(self.gpa);
-    try pending.append(self.gpa, root);
+    defer pending.deinit(gpa);
+    try pending.append(gpa, root);
     while (pending.pop()) |expr_idx| {
-        const expr = self.cir.store.getExpr(expr_idx);
+        const expr = store.getExpr(expr_idx);
         if (expr == .e_zero_argument_tag) {
-            try appendUniqueIdent(self.gpa, out, expr.e_zero_argument_tag.name);
+            try appendUniqueIdent(gpa, out, expr.e_zero_argument_tag.name);
             continue;
         }
         if (expr == .e_tag) {
-            try appendUniqueIdent(self.gpa, out, expr.e_tag.name);
+            try appendUniqueIdent(gpa, out, expr.e_tag.name);
             continue;
         }
         if (expr == .e_nominal) {
-            try pending.append(self.gpa, expr.e_nominal.backing_expr);
+            try pending.append(gpa, expr.e_nominal.backing_expr);
             continue;
         }
         if (expr == .e_nominal_external) {
-            try pending.append(self.gpa, expr.e_nominal_external.backing_expr);
+            try pending.append(gpa, expr.e_nominal_external.backing_expr);
             continue;
         }
         if (expr == .e_block) {
-            try pending.append(self.gpa, expr.e_block.final_expr);
+            try pending.append(gpa, expr.e_block.final_expr);
             continue;
         }
         if (expr == .e_if) {
             const if_expr = expr.e_if;
-            try pending.append(self.gpa, if_expr.final_else);
-            const branches = self.cir.store.sliceIfBranches(if_expr.branches);
+            try pending.append(gpa, if_expr.final_else);
+            const branches = store.sliceIfBranches(if_expr.branches);
             var index = branches.len;
             while (index > 0) {
                 index -= 1;
-                try pending.append(self.gpa, self.cir.store.getIfBranch(branches[index]).body);
+                try pending.append(gpa, store.getIfBranch(branches[index]).body);
             }
             continue;
         }
         if (expr == .e_match) {
-            const branches = self.cir.store.sliceMatchBranches(expr.e_match.branches);
+            const branches = store.sliceMatchBranches(expr.e_match.branches);
             var index = branches.len;
             while (index > 0) {
                 index -= 1;
-                try pending.append(self.gpa, self.cir.store.getMatchBranch(branches[index]).value);
+                try pending.append(gpa, store.getMatchBranch(branches[index]).value);
             }
             continue;
         }
@@ -42227,7 +42231,7 @@ fn collectConstructedTagsForExpr(
 /// evaluate to a value built anywhere else.
 fn scrutineeConstructedTags(self: *Self, expr: CIR.Expr.Idx) Allocator.Error!?[]const Ident.Idx {
     self.collected_constructed_tags.clearRetainingCapacity();
-    if (!try self.collectConstructedTagsForExpr(expr, &self.collected_constructed_tags)) return null;
+    if (!try collectConstructedTagsForExpr(self.gpa, &self.cir.store, expr, &self.collected_constructed_tags)) return null;
     return self.collected_constructed_tags.items;
 }
 
