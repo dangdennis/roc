@@ -18,8 +18,9 @@ const ModuleEnv = Can.ModuleEnv;
 
 /// Every pattern `match_expr` leaves uncovered, spelled as Roc source, in the
 /// order a diagnostic lists them. Null when no complete list can be written:
-/// more than `limit` patterns, a rejected match, or a literal whose spelling
-/// the analysis does not keep. An exhaustive match has an empty list.
+/// more than `limit` patterns, a rejected match, a literal whose spelling the
+/// analysis does not keep, or a pattern that must name an imported type, whose
+/// name in this module depends on its imports. An exhaustive match has an empty list.
 ///
 /// The strings are allocated in `arena`.
 pub fn missingCases(
@@ -59,7 +60,7 @@ pub fn missingCases(
 
     const cases = try arena.alloc([]const u8, result.missing_patterns.len);
     for (result.missing_patterns, cases) |pattern, *case| {
-        if (try holdsLiteral(scratch, pattern)) return null;
+        if (try holdsUnspellable(scratch, env, pattern)) return null;
         var text = std.array_list.Managed(u8).init(arena);
         _ = try exhaustive.formatPattern(&text, env.getIdentStoreConst(), &env.common.strings, pattern, "_");
         case.* = text.items;
@@ -67,16 +68,24 @@ pub fn missingCases(
     return cases;
 }
 
-/// Whether a pattern tests a literal. A report describes one; source needs the
-/// digits or escapes the author wrote.
-fn holdsLiteral(gpa: Allocator, root: exhaustive.Pattern) Allocator.Error!bool {
+/// Whether a pattern has a part with no spelling to offer. A report describes a
+/// literal; source needs the digits or escapes the author wrote. An imported
+/// type is written the way this module imports it, which a sealed module does
+/// not record.
+fn holdsUnspellable(gpa: Allocator, env: *const ModuleEnv, root: exhaustive.Pattern) Allocator.Error!bool {
     var pending: std.ArrayList(exhaustive.Pattern) = .empty;
     defer pending.deinit(gpa);
     try pending.append(gpa, root);
     while (pending.pop()) |pattern| switch (pattern) {
         .anything => {},
         .literal => return true,
-        .ctor => |ctor| try pending.appendSlice(gpa, ctor.args),
+        .ctor => |ctor| {
+            switch (ctor.union_info.render_as) {
+                .opaque_type => |declared_in| if (declared_in != env.selfModuleIdentity()) return true,
+                .tag, .record, .tuple => {},
+            }
+            try pending.appendSlice(gpa, ctor.args);
+        },
         .list => |list| try pending.appendSlice(gpa, list.elements),
     };
     return false;
