@@ -1079,6 +1079,12 @@ const CaseEnumerator = struct {
             .nominal_type => |nominal| {
                 if (nominal.isOpaque() or declaresUnlistedTags(self.store, nominal)) return error.Unsupported;
                 const backing = try openNominalBacking(self.store, self.builtins, resolved.var_, nominal) orelse return error.InvalidCondition;
+                // A pattern may leave out the type's name only when the backing
+                // is itself a tag union, as `Unifier.unifyTagUnionWithNominal`
+                // decides.
+                const backing_content = (try resolveType(self.store, backing)).desc.content;
+                if (backing_content == .err) return error.InvalidCondition;
+                if (backing_content != .structure or backing_content.structure != .tag_union) return error.Unsupported;
                 return self.expand(backing, limit, depth - 1);
             },
             .tag_union => |tags| {

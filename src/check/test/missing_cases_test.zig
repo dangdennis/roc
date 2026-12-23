@@ -138,3 +138,66 @@ test "missing cases - an empty match without a closed set of constructors offers
         \\label = |origin| match origin {}
     , 64, null);
 }
+
+test "missing cases - an empty match offers none for a nominal type that patterns must name" {
+    // Patterns may leave out the name only when the backing is a tag union.
+    const cases = [_][]const u8{
+        \\Pair := (Bool, Bool)
+        \\label : Pair -> Str
+        \\label = |pair| match pair {}
+        ,
+        \\Pair := (Bool, Bool)
+        \\Renamed : Pair
+        \\label : Renamed -> Str
+        \\label = |pair| match pair {}
+        ,
+        \\Pair := (Bool, Bool)
+        \\Outer := Pair
+        \\label : Outer -> Str
+        \\label = |outer| match outer {}
+        ,
+        \\Shape : (Bool, Bool)
+        \\Pair := Shape
+        \\label : Pair -> Str
+        \\label = |pair| match pair {}
+        ,
+        \\Pair := (Bool, Bool)
+        \\label : (Bool, Pair) -> Str
+        \\label = |value| match value {}
+        ,
+        \\Color := [Red, Green]
+        \\Outer := Color
+        \\label : Outer -> Str
+        \\label = |outer| match outer {}
+        ,
+        \\Flag := Bool
+        \\label : Flag -> Str
+        \\label = |flag| match flag {}
+        ,
+        \\Tags : [Red, Green]
+        \\Outer := Tags
+        \\label : (Bool, Outer) -> Str
+        \\label = |value| match value {}
+        ,
+    };
+    for (cases) |source| try expectMissing(source, 64, null);
+}
+
+test "missing cases - an empty match looks through nominal unions and tuple aliases" {
+    try expectMissing(
+        \\Pair := (Bool, Bool)
+        \\Wrap := [A(Pair), B]
+        \\label : Wrap -> Str
+        \\label = |value| match value {}
+    , 64, &.{ "A(_)", "B" });
+    try expectMissing(
+        \\Pair : (Bool, Bool)
+        \\label : Pair -> Str
+        \\label = |pair| match pair {}
+    , 64, &.{ "(False, False)", "(False, True)", "(True, False)", "(True, True)" });
+    try expectMissing(
+        \\Color := [Red, Green]
+        \\label : (Bool, Color) -> Str
+        \\label = |value| match value {}
+    , 64, &.{ "(False, Green)", "(False, Red)", "(True, Green)", "(True, Red)" });
+}
