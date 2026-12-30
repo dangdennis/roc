@@ -1182,6 +1182,51 @@ pub fn collectUnannotatedBindings(
     return results;
 }
 
+const CollectMatchesContext = struct {
+    store: *const NodeStore,
+    start_offset: u32,
+    end_offset: u32,
+    allocator: std.mem.Allocator,
+    results: std.ArrayList(CIR.Expr.Idx) = .empty,
+    oom: ?std.mem.Allocator.Error = null,
+
+    fn visitExprPre(ctx: *CollectMatchesContext, expr_idx: CIR.Expr.Idx, expr: CIR.Expr) VisitAction {
+        if (expr != .e_match or expr.e_match.is_try_suffix) return .continue_traversal;
+        const region = ctx.store.getExprRegion(expr_idx);
+        if (region.end.offset < ctx.start_offset or region.start.offset > ctx.end_offset) return .continue_traversal;
+        ctx.results.append(ctx.allocator, expr_idx) catch |err| {
+            ctx.oom = err;
+            return .stop;
+        };
+        return .continue_traversal;
+    }
+};
+
+/// Find every `match` written in source that covers part of a byte range,
+/// outermost first. Caller owns the returned list.
+pub fn collectMatchesInRange(
+    module_env: *ModuleEnv,
+    start_offset: u32,
+    end_offset: u32,
+    allocator: std.mem.Allocator,
+) std.mem.Allocator.Error!std.ArrayList(CIR.Expr.Idx) {
+    var ctx = CollectMatchesContext{
+        .store = &module_env.store,
+        .start_offset = start_offset,
+        .end_offset = end_offset,
+        .allocator = allocator,
+    };
+    errdefer ctx.results.deinit(allocator);
+    var visitor = CirVisitor(CollectMatchesContext).init(&ctx, .{ .visit_expr_pre = CollectMatchesContext.visitExprPre });
+    for (module_env.store.sliceDefs(module_env.all_defs)) |def_idx| {
+        visitor.walkExpr(&module_env.store, module_env.store.getDef(def_idx).expr);
+        if (visitor.stopped) break;
+    }
+    if (!visitor.stopped) visitor.walkModule(&module_env.store, module_env.all_statements);
+    if (ctx.oom) |err| return err;
+    return ctx.results;
+}
+
 /// Where the line holding `offset` ends, before its line break.
 ///
 /// Generated source is inserted here so that whatever the author wrote after a

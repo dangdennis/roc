@@ -80,7 +80,7 @@ pub const ServerCapabilities = struct {
     pub const CodeActionOptions = struct {
         /// The kinds this server can return, so a client asking for a subset
         /// knows in advance whether it is worth asking at all.
-        codeActionKinds: []const []const u8 = &.{"refactor.rewrite"},
+        codeActionKinds: []const []const u8 = &.{ "refactor.rewrite", "quickfix" },
     };
 
     pub const RenameOptions = struct {
